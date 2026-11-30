@@ -118,6 +118,19 @@ describe('queue_ranges', () => {
 		expect(call(nk, { modId: 'M', mode: 'other' })).toEqual(NO_RANGE)
 	})
 
+	it("finds a range the website keys by the rating board ('ranked:' prefix)", () => {
+		const nk = fakeNk()
+		writeConfig(
+			nk as any,
+			mergeConfig(DEFAULT_CONFIG, {
+				instantQueue: { 'M:ranked:standard': RANGE },
+			}),
+		)
+		expect(call(nk, { modId: 'M', mode: 'standard' })).toEqual(RANGE)
+		expect(call(nk, { modId: 'M', mode: 'ranked:standard' })).toEqual(RANGE)
+		expect(call(nk, { modId: 'M', mode: 'other' })).toEqual(NO_RANGE)
+	})
+
 	it('needs a player and a queue', () => {
 		const nk = fakeNk()
 		expect(() =>
