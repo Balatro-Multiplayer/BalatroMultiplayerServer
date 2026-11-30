@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm'
 import {
 	bigint,
 	boolean,
+	customType,
 	doublePrecision,
 	index,
 	integer,
@@ -9,6 +10,7 @@ import {
 	pgEnum,
 	pgTable,
 	primaryKey,
+	real,
 	serial,
 	smallint,
 	text,
@@ -17,6 +19,11 @@ import {
 	uuid,
 	varchar,
 } from 'drizzle-orm/pg-core'
+
+// Raw bytes (Postgres bytea), as a Node Buffer.
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+	dataType: () => 'bytea',
+})
 
 export const players = pgTable(
 	'players',
@@ -562,6 +569,42 @@ export const gracePeriods = pgTable('grace_periods', {
 		.defaultNow(),
 })
 
+// The instant queue ranges (features/instant-queue/ranges.ts): per ranked
+// queue, the floor and ceiling of the ratings that queue among each other at
+// once, with how long each waits before its range opens up. A row with both
+// edges empty is no range.
+export const instantQueueRanges = pgTable(
+	'instant_queue_ranges',
+	{
+		modId: varchar('mod_id', { length: 128 }).notNull(),
+		gameMode: varchar('game_mode', { length: 128 }).notNull(),
+		// The ranges apply only while on; the values are kept when off.
+		enabled: boolean('enabled').notNull().default(false),
+		floor: integer('floor'),
+		ceiling: integer('ceiling'),
+		floorMultiplier: real('floor_multiplier').notNull().default(1),
+		ceilingMultiplier: real('ceiling_multiplier').notNull().default(1),
+		updatedAt: timestamp('updated_at', { withTimezone: true })
+			.notNull()
+			.defaultNow(),
+	},
+	(t) => [primaryKey({ columns: [t.modId, t.gameMode] })],
+)
+// The Cocktail deck Ranked plays: a name and one to three deck keys, or
+// random (three decks rolled for every Cocktail tile of a game's Draft, or one
+// roll for every tile with sameEveryTile; decks is then empty). A single row
+// (id 1); no row means the mod falls back to its built-in recipe.
+export const rankedCocktail = pgTable('ranked_cocktail', {
+	id: integer('id').primaryKey().default(1),
+	name: varchar('name', { length: 64 }).notNull(),
+	decks: jsonb('decks').$type<string[]>().notNull(),
+	random: boolean('random').notNull().default(false),
+	sameEveryTile: boolean('same_every_tile').notNull().default(false),
+	updatedAt: timestamp('updated_at', { withTimezone: true })
+		.notNull()
+		.defaultNow(),
+})
+
 export const matchmakingRatings = pgTable(
 	'matchmaking_ratings',
 	{
@@ -1076,6 +1119,13 @@ export const modRegistry = pgTable('mod_registry', {
 	// rankedDownloadStatus).
 	rankedVersion: varchar('ranked_version', { length: 64 }),
 	rankedVersionSha256: varchar('ranked_version_sha256', { length: 64 }),
+	// SHA-256 of each injector file (winmm.dll, version.dll, liblovely.dylib) the
+	// pin's files contain, keyed by file name. Lovely is deployed as one file
+	// next to the game rather than as a hashed Mods folder, so the folder hash
+	// above can't vouch for what ends up there; this lets the launcher check the
+	// deployed file itself against a value from outside the player's machine.
+	// Null: not read yet (the API boot fills it). {}: the pin has no such file.
+	rankedFileHashes: jsonb('ranked_file_hashes').$type<Record<string, string>>(),
 	// The SMODS mod ids the pin's files declare (mod-smods-ids.ts), read when
 	// an admin pins and overridable by one; what a client reports this mod
 	// as. A pinned mod's ids are allowed in matchmaking (queueAllowedModIds).
@@ -1151,6 +1201,62 @@ export const modRegistryVersions = pgTable(
 	},
 	(t) => [
 		uniqueIndex('mod_registry_versions_mod_version_idx').on(t.modId, t.version),
+	],
+)
+
+// The states of a proxy pin's switch to Thunderstore (see modPinProxySwitches).
+export const PIN_PROXY_SWITCH_STATES = [
+	'pending',
+	'switched',
+	'superseded',
+	'gave_up',
+] as const
+export type PinProxySwitchState = (typeof PIN_PROXY_SWITCH_STATES)[number]
+
+// A ranked pin served through the Server's own proxy of the zip the release
+// workflow posted, because the version waits for Thunderstore's approval. The job in
+// features/mods/pin-proxy-switch.job.ts reads these rows: it checks Thunderstore
+// for the version and then moves the pin there. Stored so a restart loses
+// nothing. One row per mod and version; a repeat pin of the same version
+// restarts it.
+export const modPinProxySwitches = pgTable(
+	'mod_pin_proxy_switches',
+	{
+		id: integer('id').primaryKey().generatedAlwaysAsIdentity(),
+		modId: varchar('mod_id', { length: 128 })
+			.notNull()
+			.references(() => modRegistry.id, { onDelete: 'cascade' }),
+		version: varchar('version', { length: 64 }).notNull(),
+		// The file name the proxy URL ends with.
+		assetName: varchar('asset_name', { length: 255 }).notNull(),
+		// The pin's download URL on the Server's public base URL.
+		proxyUrl: text('proxy_url').notNull(),
+		// The zip the release workflow posted, served by the proxy route. Cleared
+		// once the pin no longer uses the proxy URL (switched, superseded); kept
+		// when the switch gave up, because the pin still points at the proxy.
+		zipBytes: bytea('zip_bytes'),
+		// SHA-256 (hex) of the raw zip: the proxy route's ETag.
+		zipSha256: varchar('zip_sha256', { length: 64 }),
+		// The pin's hash while it was served by the proxy, to compare with the
+		// Thunderstore hash at the switch.
+		proxyHash: varchar('proxy_hash', { length: 64 }).notNull(),
+		state: varchar('state', { length: 16 }).notNull().default('pending'),
+		startedAt: timestamp('started_at', { withTimezone: true })
+			.notNull()
+			.defaultNow(),
+		nextCheckAt: timestamp('next_check_at', { withTimezone: true }).notNull(),
+		lastCheckedAt: timestamp('last_checked_at', { withTimezone: true }),
+		attempts: integer('attempts').notNull().default(0),
+		finishedAt: timestamp('finished_at', { withTimezone: true }),
+		// A short plain-language remark on the last step.
+		note: text('note'),
+	},
+	(t) => [
+		uniqueIndex('mod_pin_proxy_switches_mod_version_idx').on(
+			t.modId,
+			t.version,
+		),
+		index('mod_pin_proxy_switches_due_idx').on(t.state, t.nextCheckAt),
 	],
 )
 

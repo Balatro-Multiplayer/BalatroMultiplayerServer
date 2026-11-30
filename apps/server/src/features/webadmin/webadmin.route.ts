@@ -8,6 +8,7 @@ import blogRouter from './blog.route.js'
 import chatLabelsRouter from './chat-labels.route.js'
 import configRouter from './config.route.js'
 import forfeitReconciliationRouter from './forfeit-reconciliation.route.js'
+import instantQueueRouter from './instant-queue.route.js'
 import presetReasonsRouter from './preset-reasons.route.js'
 import launcherReleasesRouter from './launcher-releases.route.js'
 import lobbiesRouter from './lobbies.route.js'
@@ -18,6 +19,7 @@ import matchesRouter from './matches.route.js'
 import modsRouter from './mods.route.js'
 import playerPageRouter from './player-page.route.js'
 import playersRouter from './players.route.js'
+import rankedCocktailRouter from './ranked-cocktail.route.js'
 import reportsRouter from './reports.route.js'
 import seasonReplayRouter from './season-replay.route.js'
 import seasonsRouter from './seasons.route.js'
@@ -44,6 +46,9 @@ function webAdmin(req: Request, res: Response, next: NextFunction) {
 // Pages and routes for admins only: a moderator gets no data from them.
 const admin = roleGuard('admin')
 
+// The instant queue panel also opens to the 'instaqueue' privilege, so it
+// sits ahead of the staff gate and guards itself.
+router.use(instantQueueRouter)
 router.use(webAdmin)
 router.use(playersRouter)
 router.use(playerPageRouter)
@@ -70,6 +75,8 @@ router.use(serviceQueueRouter)
 router.use(staffLogRouter)
 router.use('/achievements', admin)
 router.use(achievementsRouter)
+router.use('/ranked-cocktail', admin)
+router.use(rankedCocktailRouter)
 router.use('/ratings', admin)
 router.use(seasonReplayRouter)
 router.use(tournamentsRouter)

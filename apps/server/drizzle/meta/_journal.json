@@ -461,7 +461,7 @@
       "idx": 65,
       "version": "7",
       "when": 1794100000000,
-"tag": "0065_strike_ladders",
+      "tag": "0065_strike_ladders",
       "breakpoints": true
     },
     {
@@ -539,6 +539,41 @@
       "version": "7",
       "when": 1795000200000,
       "tag": "0076_ban_clock",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1795000300000,
+      "tag": "0077_ranked_file_hashes",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1795000400000,
+      "tag": "0078_instant_queue_ranges",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1795000500000,
+      "tag": "0079_ranked_cocktail",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1795000600000,
+      "tag": "0080_mod_pin_proxy_switches",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1795000700000,
+      "tag": "0081_mod_pin_proxy_zip",
       "breakpoints": true
     }
   ]

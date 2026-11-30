@@ -1,3 +1,6 @@
+import type { InstantRange } from '../features/instant-queue/ranges.js'
+import type { CocktailRecipe } from '../features/ranked-cocktail/recipe.js'
+
 export interface ModConfig {
 	modId: string
 	displayName: string
@@ -38,6 +41,12 @@ export interface AppConfig {
 	// The rating season (seasons table): the active one, else the latest.
 	// Pushed to Nakama, which rates games into it. Unset: no seasons yet.
 	season?: number
+	// The instant queue ranges (instant_queue_ranges), keyed 'modId:gameMode'
+	// and pushed to Nakama. Only set ranges are held.
+	instantQueue?: Record<string, InstantRange>
+	// The Cocktail deck Ranked plays (ranked_cocktail), pushed to Nakama. Unset:
+	// the mod's built-in recipe.
+	rankedCocktail?: CocktailRecipe
 }
 
 let _config: AppConfig = {
