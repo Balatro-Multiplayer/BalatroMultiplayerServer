@@ -19,8 +19,10 @@ import {
 	reports,
 	serviceQueueItems,
 } from '../../../infrastructure/db/schema.js'
+import { staffNamesOf } from '../../../infrastructure/gateways/ban.gateway.js'
 import { appealHistory, findPunishmentRef, getAppealById } from '../../../infrastructure/gateways/appeal.gateway.js'
 import { loadFlaggedMembers, lobbyConversation } from '../../../infrastructure/gateways/flagged-chat.gateway.js'
+import { listContestsOfRun } from '../../../infrastructure/gateways/contest.gateway.js'
 import { listWarnings } from '../../../infrastructure/gateways/warning.gateway.js'
 import { callNakamaRpc } from '../../../infrastructure/nakama/admin-client.js'
 import { type ServiceQueueItemRecord, actorNames } from '../../../infrastructure/gateways/service-queue.gateway.js'
@@ -63,10 +65,11 @@ export interface MiniCard {
 
 async function miniCards(ids: string[]): Promise<Map<string, MiniCard>> {
 	const rows = await playerRows(ids)
+	const staff = await staffNamesOf([...rows.values()].map((r) => ({ id: r.id, nakamaUserId: r.nakamaUserId, steamName: r.steamName })))
 	return new Map(
 		ids.map((id) => {
 			const row = rows.get(id)
-			return [id, { id, name: row?.steamName ?? null, nakamaUserId: row?.nakamaUserId ?? null }]
+			return [id, { id, name: row ? (staff.get(id) ?? row.steamName) : null, nakamaUserId: row?.nakamaUserId ?? null }]
 		}),
 	)
 }
@@ -162,7 +165,7 @@ export async function subjectCard(playerId: string | null, item: ServiceQueueIte
 		player: player
 			? {
 					id: player.id,
-					name: player.steamName,
+					name: (await staffNamesOf([{ id: player.id, nakamaUserId: player.nakamaUserId, steamName: player.steamName }])).get(player.id) ?? player.steamName,
 					nakamaUserId: player.nakamaUserId,
 					createdAt: player.createdAt,
 					deleted: player.deletedAt !== null,
@@ -410,7 +413,7 @@ async function contestEvidence(item: ServiceQueueItemRecord) {
 	const [match] = UUID.test(runId)
 		? await db.select().from(matchmakingMatches).where(eq(matchmakingMatches.matchId, runId)).limit(1)
 		: []
-	const [run, replay] = await Promise.all([nakamaRun(runId), replayOf(runId)])
+	const [run, replay, contestRows] = await Promise.all([nakamaRun(runId), replayOf(runId), UUID.test(runId) ? listContestsOfRun(runId) : []])
 	const playerIds = [
 		...new Set([contest.contesterId, ...(contest.againstId ? [contest.againstId] : []), ...(match ? ((match.players as string[]) ?? []) : [])]),
 	]
@@ -451,6 +454,16 @@ async function contestEvidence(item: ServiceQueueItemRecord) {
 			: null,
 		// What was reported before the contest: what a dismiss rates.
 		recorded: match?.resultPlacements ?? null,
+		// Every Contest on this run, from the game or the website.
+		contests: contestRows.map((c) => ({
+			id: c.id,
+			kind: c.kind,
+			contesterId: c.contesterId,
+			reason: c.reason,
+			detail: c.detail,
+			createdAt: c.createdAt,
+			withdrawn: c.withdrawnAt !== null,
+		})),
 		players,
 		run,
 		replay,
@@ -616,6 +629,7 @@ async function appealEvidence(item: ServiceQueueItemRecord) {
 					issuedBy: punishment.issuedBy,
 					issuedByName: names[punishment.issuedBy] ?? null,
 					expiresAt: punishment.expiresAt,
+					durationMs: punishment.durationMs ?? null,
 					liftedAt: punishment.liftedAt,
 				}
 			: null,
@@ -647,6 +661,8 @@ export async function evidenceOf(item: ServiceQueueItemRecord, now: Date): Promi
 			return integrityEvidence(item)
 		case 'appeal':
 			return appealEvidence(item)
+		case 'staff_report':
+			return contextOf(item.context).staffReport ?? null
 		default:
 			return null
 	}

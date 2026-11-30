@@ -13,7 +13,7 @@ import { type AppealRefusal, type AppealStatus, canSubmitAppeal, decisionsFor, s
 
 export const MAX_APPEAL_LENGTH = 2000
 
-export type BanKind = 'chat' | 'queue' | 'account'
+export type BanKind = 'chat' | 'queue' | 'account' | 'username'
 
 // A punishment as the appeal rules see it: a ban or a warning.
 export interface PunishmentRef {
@@ -24,6 +24,8 @@ export interface PunishmentRef {
 	issuedBy: string
 	reason: string
 	expiresAt: Date | null
+	// The length of a timed ban whose clock has not started (expiresAt is null).
+	durationMs?: number | null
 	liftedAt: Date | null
 }
 
@@ -84,6 +86,19 @@ export interface AppealDeps<Tx> {
 	liftBanInNakama(playerId: string, banId: string): Promise<boolean>
 	// Before the commit. ok: false when Nakama cannot say the bans are lifted.
 	liftNetworkBans(banIds: string[]): Promise<{ ok: boolean }>
+	// After the commit; the player's Notification of the decision. Sent once
+	// per appeal, failures are logged by the caller, never undone.
+	notifyDecided(decided: AppealNotice): Promise<boolean>
+	// After Nakama confirmed; the timed job retries every decided appeal not marked.
+	markNotified(appealId: string): Promise<void>
+}
+
+export interface AppealNotice {
+	playerId: string
+	appealId: string
+	accepted: boolean
+	target: BanKind | 'warning' | 'network'
+	result: AppealOutcome | null
 }
 
 export type SubmitRefusal =
@@ -104,7 +119,12 @@ export interface SubmitInput {
 
 export type DecideBody = Record<string, unknown>
 
-const PUNISHMENT_NAME: Record<BanKind, string> = { chat: 'chat ban', queue: 'queue ban', account: 'account ban' }
+const PUNISHMENT_NAME: Record<BanKind, string> = {
+	chat: 'chat ban',
+	queue: 'queue ban',
+	account: 'account ban',
+	username: 'username ban',
+}
 
 function summaryOf(appeal: NewAppeal, punishment: PunishmentRef | null): string {
 	const what = punishment ? (punishment.banType ? PUNISHMENT_NAME[punishment.banType] : 'warning') : 'network ban'
@@ -175,12 +195,21 @@ export function createAppealService<Tx>(deps: AppealDeps<Tx>) {
 		const actor = actorOf(staff.role, staff.playerId)
 		const base = { decisionReason: why.reason, decidedBy: actor, decidedAt: now }
 
+		const target: AppealNotice['target'] = punishment ? (punishment.banType ?? 'warning') : 'network'
+		const tell = async (accepted: boolean, result: AppealOutcome | null) => {
+			const sent = await deps
+				.notifyDecided({ playerId: appeal.playerId, appealId: appeal.id, accepted, target, result })
+				.catch(() => false)
+			if (sent) await deps.markNotified(appeal.id).catch(() => undefined)
+		}
 		const decided = (status: 'denied' | 'granted', outcome: AppealOutcome | null): AppealDecision => ({ ...base, status, outcome })
 		const result = (d: AppealDecision) => ({ ok: true as const, value: { appeal: { ...appeal, ...d } } })
 
 		if (decision === 'deny') {
 			const done = await commit((tx) => settle(tx, item, appeal, decided('denied', null), 'appeal_deny', {}))
-			return done.ok ? result(decided('denied', null)) : refuse(done.refusal)
+			if (!done.ok) return refuse(done.refusal)
+			await tell(false, null)
+			return result(decided('denied', null))
 		}
 
 		const outcome = body.outcome
@@ -191,8 +220,13 @@ export function createAppealService<Tx>(deps: AppealDeps<Tx>) {
 			// A warning has no length to shorten, and a network ban has no length at all.
 			if (!punishment?.banType)
 				return refuse({ code: 'invalid_body', field: 'outcome', message: 'only a ban can be shortened' })
+			// A username ban is permanent and ends only by a lift.
+			if (punishment.banType === 'username')
+				return refuse({ code: 'invalid_body', field: 'outcome', message: 'a username ban can only be lifted' })
 			const duration = body.duration
-			const end = isBanDuration(duration) ? shortenedEnd(duration, punishment.expiresAt, now) : { ok: false as const }
+			// A ban whose clock has not started would end its length from now.
+			const currentEnd = punishment.durationMs && !punishment.expiresAt ? new Date(now.getTime() + punishment.durationMs) : punishment.expiresAt
+			const end = isBanDuration(duration) ? shortenedEnd(duration, currentEnd, now) : { ok: false as const }
 			if (!end.ok)
 				return refuse({
 					code: 'invalid_body',
@@ -209,6 +243,7 @@ export function createAppealService<Tx>(deps: AppealDeps<Tx>) {
 			})
 			if (!done.ok) return refuse(done.refusal)
 			await deps.banInNakama(done.value).catch(() => false)
+			await tell(true, 'shortened')
 			return result(decided('granted', 'shortened'))
 		}
 
@@ -217,7 +252,9 @@ export function createAppealService<Tx>(deps: AppealDeps<Tx>) {
 			if (!lifted.ok) return refuse({ code: 'nakama_failed', reason: 'the network ban could not be lifted' })
 			const detail = { outcome: 'lifted', networkBanIds: appeal.networkBanIds }
 			const done = await commit((tx) => settle(tx, item, appeal, decided('granted', 'lifted'), 'appeal_grant', detail))
-			return done.ok ? result(decided('granted', 'lifted')) : refuse(done.refusal)
+			if (!done.ok) return refuse(done.refusal)
+			await tell(true, 'lifted')
+			return result(decided('granted', 'lifted'))
 		}
 
 		if (punishment.liftedAt) return refuse({ code: 'unchanged' })
@@ -228,6 +265,7 @@ export function createAppealService<Tx>(deps: AppealDeps<Tx>) {
 		})
 		if (!done.ok) return refuse(done.refusal)
 		if (punishment.kind === 'ban') await deps.liftBanInNakama(punishment.playerId, punishment.id).catch(() => false)
+		await tell(true, 'lifted')
 		return result(decided('granted', 'lifted'))
 	}
 

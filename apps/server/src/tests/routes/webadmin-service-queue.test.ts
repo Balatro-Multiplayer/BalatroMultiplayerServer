@@ -15,6 +15,7 @@ vi.mock('../../infrastructure/gateways/service-queue.gateway.js', async (importO
 		listServiceQueueItems: vi.fn(),
 		getServiceQueueItemById: vi.fn(),
 		openCountsByType: vi.fn(),
+		countClaimedByOthers: vi.fn(),
 		listItemEvents: vi.fn(),
 		recordItemEvent: vi.fn(),
 		actorNames: vi.fn(),
@@ -31,6 +32,8 @@ vi.mock('../../features/service-queue/queue.service.js', () => ({
 	claim: vi.fn(),
 	release: vi.fn(),
 	serviceQueueDispatcher: { run: vi.fn() },
+	gameOfRun: vi.fn(),
+	matchResultDeps: {},
 }))
 
 const app = createTestApp()
@@ -98,6 +101,34 @@ describe('GET /api/webadmin/service-queue', () => {
 		expect(serviceQueueGateway.listServiceQueueItems).toHaveBeenCalledWith(
 			expect.objectContaining({ status: 'all', sort: 'priority', claimedBy: undefined }),
 		)
+	})
+
+	it('hides items other staff claimed and reports how many there are', async () => {
+		const token = authAs('moderator', 'mod-1')
+		vi.mocked(serviceQueueGateway.listServiceQueueItems).mockResolvedValue({ items: [], total: 0 })
+		vi.mocked(serviceQueueGateway.countClaimedByOthers).mockResolvedValue(12)
+		const res = await request(app).get('/api/webadmin/service-queue?status=open&hideClaimed=1').set('Authorization', token)
+		expect(res.body.claimedByOthers).toBe(12)
+		expect(serviceQueueGateway.listServiceQueueItems).toHaveBeenCalledWith(
+			expect.objectContaining({ hideClaimedFrom: 'mod-1' }),
+		)
+		expect(serviceQueueGateway.countClaimedByOthers).toHaveBeenCalledWith('mod-1', expect.any(Date), expect.any(Array))
+	})
+
+	it('keeps admin-only item types out of a moderator list and counts, not an admin one', async () => {
+		vi.mocked(serviceQueueGateway.listServiceQueueItems).mockResolvedValue({ items: [], total: 0 })
+		const mod = authAs('moderator', 'mod-1')
+		await request(app).get('/api/webadmin/service-queue?status=open').set('Authorization', mod)
+		const modTypes = vi.mocked(serviceQueueGateway.listServiceQueueItems).mock.calls.at(-1)?.[0].itemTypes
+		expect(modTypes).not.toContain('staff_report')
+		expect(modTypes).toContain('report')
+		expect(serviceQueueGateway.openCountsByType).toHaveBeenLastCalledWith(modTypes)
+		expect(serviceQueueGateway.countClaimedByOthers).toHaveBeenLastCalledWith('mod-1', expect.any(Date), modTypes)
+
+		const admin = authAs('admin', 'admin-1')
+		await request(app).get('/api/webadmin/service-queue?status=open').set('Authorization', admin)
+		const adminTypes = vi.mocked(serviceQueueGateway.listServiceQueueItems).mock.calls.at(-1)?.[0].itemTypes
+		expect(adminTypes).toContain('staff_report')
 	})
 
 	it('passes the filters through', async () => {

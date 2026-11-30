@@ -2,6 +2,7 @@
 // and the least role (per preset, where an action has presets) that may run
 // them. The dispatcher checks it and the detail route sends its answer as
 // allowedActions, so the buttons and the server check cannot drift.
+import { WITHDRAWN_ACTION } from '../reports/report-page.service.js'
 import { expiresAtOf } from './durations.js'
 import {
 	type ActionKey,
@@ -36,7 +37,11 @@ const ALL: readonly ItemType[] = [
 	'contest',
 	'anti_cheat',
 	'integrity',
+	'staff_report',
 ]
+
+// Item types only admins see or act on, whatever an action's least role says.
+export const ADMIN_ONLY_TYPES: readonly ItemType[] = ['staff_report']
 
 export const ACTION_RULES: Readonly<Record<ActionKey, ActionRule>> = {
 	dismiss: { itemTypes: ALL, status: 'open', minRole: 'moderator' },
@@ -88,12 +93,21 @@ export const ACTION_RULES: Readonly<Record<ActionKey, ActionRule>> = {
 		targeted: true,
 		destructive: true,
 	},
+	// Always permanent, so it has no presets; a report of any reason may lead to it.
+	username_ban: {
+		itemTypes: ['report'],
+		status: 'open',
+		minRole: 'moderator',
+		targeted: true,
+		destructive: true,
+	},
 	void: {
 		itemTypes: [
 			'match_conflict',
 			'forfeit_reconciliation',
 			'contest',
 			'anti_cheat',
+			'staff_report',
 		],
 		status: 'open',
 		minRole: 'moderator',
@@ -120,6 +134,11 @@ function statusMatches(rule: StatusRule, status: ItemStatus): boolean {
 	return rule === 'any' || rule === status
 }
 
+// The player took the item back (a withdrawn report); staff cannot reopen it.
+export function isWithdrawn(item: { resolutionAction?: string | null }): boolean {
+	return item.resolutionAction === WITHDRAWN_ACTION
+}
+
 export type PermissionRefusal = 'not_for_type' | 'wrong_status' | 'forbidden'
 
 // Whether role may run action (with preset, for one that has presets) on an
@@ -134,6 +153,7 @@ export function permissionFor(
 	if (!rule.itemTypes.includes(item.itemType)) return { ok: false, refusal: 'not_for_type' }
 	if (!statusMatches(rule.status, item.status)) return { ok: false, refusal: 'wrong_status' }
 	if (!roleMeets(role, rule.minRole)) return { ok: false, refusal: 'forbidden' }
+	if (ADMIN_ONLY_TYPES.includes(item.itemType) && role !== 'admin') return { ok: false, refusal: 'forbidden' }
 	if (rule.presets && preset !== undefined) {
 		const least = rule.presets[preset]
 		if (!least) return { ok: false, refusal: 'not_for_type' }
@@ -156,13 +176,14 @@ function presetOrder(action: ActionKey): readonly Duration[] {
 
 // The actions role may run on the item right now, presets narrowed to its role.
 export function allowedActionsFor(
-	item: { itemType: ItemType; status: ItemStatus },
+	item: { itemType: ItemType; status: ItemStatus; resolutionAction?: string | null },
 	role: StaffRole,
 ): AllowedAction[] {
 	const allowed: AllowedAction[] = []
 	for (const action of Object.keys(ACTION_RULES) as ActionKey[]) {
 		const rule = ACTION_RULES[action]
 		if (!permissionFor(action, item, role).ok) continue
+		if (isWithdrawn(item) && action !== 'note' && action !== 'unban') continue
 		const entry: AllowedAction = { action, targeted: rule.targeted === true, destructive: rule.destructive === true }
 		if (rule.presets) {
 			const presets = presetOrder(action).filter((p) => {
@@ -192,7 +213,7 @@ export function itemTypesVisibleTo(role: StaffRole): ItemType[] {
 	)
 }
 
-export type BanKind = 'chat' | 'queue' | 'account'
+export type BanKind = 'chat' | 'queue' | 'account' | 'username'
 
 // Lifting a punishment is for admins, of any kind.
 export function mayLiftBan(role: StaffRole, _banType: BanKind): boolean {
@@ -204,6 +225,7 @@ const BAN_ACTION: Readonly<Record<BanKind, ActionKey>> = {
 	chat: 'chat_mute',
 	queue: 'queue_ban',
 	account: 'account_ban',
+	username: 'username_ban',
 }
 
 // A client computes expiresAt a moment before the request lands.
@@ -218,6 +240,8 @@ export function mayIssueBan(
 	expiresAt: Date | null,
 	now: Date,
 ): boolean {
+	// A username ban is always permanent, whoever gives it.
+	if (banType === 'username') return expiresAt === null && roleMeets(role, ACTION_RULES.username_ban.minRole)
 	if (role === 'admin') return true
 	const rule = ACTION_RULES[BAN_ACTION[banType]]
 	if (!roleMeets(role, rule.minRole)) return false

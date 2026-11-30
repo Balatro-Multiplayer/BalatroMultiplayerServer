@@ -358,8 +358,8 @@ var require_DataSet = __commonJS({
         this.patternIdToPhraseContainer.clear();
         const containers = this.containers.splice(0);
         for (const container of containers) {
-          const remove2 = predicate(container);
-          if (!remove2)
+          const remove3 = predicate(container);
+          if (!remove3)
             this.registerContainer(container);
         }
         return this;
@@ -885,8 +885,8 @@ var require_ParserError = __commonJS({
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.ParserError = void 0;
     var ParserError2 = class extends Error {
-      constructor(message, line, column) {
-        super(`${line}:${column}: ${message}`);
+      constructor(message2, line, column) {
+        super(`${line}:${column}: ${message2}`);
         __publicField(this, "name", "ParserError");
         /**
          * The line on which the error occurred (one-based).
@@ -1039,8 +1039,8 @@ var require_Parser = __commonJS({
         }
         return { kind: Nodes_1.SyntaxKind.Literal, chars };
       }
-      reportError(message, { line = this.line, column = this.column } = {}) {
-        throw new ParserError_1.ParserError(message, line, column);
+      reportError(message2, { line = this.line, column = this.column } = {}) {
+        throw new ParserError_1.ParserError(message2, line, column);
       }
       // Marks the current position.
       mark() {
@@ -1488,8 +1488,8 @@ var RESOURCE_EXHAUSTED = 8;
 var FAILED_PRECONDITION = 9;
 var UNAVAILABLE = 14;
 var UNAUTHENTICATED = 16;
-function runtimeError(code, message) {
-  return { code, message };
+function runtimeError(code, message2) {
+  return { code, message: message2 };
 }
 
 // src/rpc.ts
@@ -1535,7 +1535,11 @@ var ClientOp = {
   ACTION: 5,
   // {catchingUp} -- the sender is (or is no longer) replaying its own run
   // after a crash. The seat is safe either way: nothing waits for it.
-  CATCHING_UP: 6
+  CATCHING_UP: 6,
+  // {playerId, fromStart?} -- a spectator asks for the run of the player it watches: that
+  // player's Run save and the events after it (answered with SPECTATE_RUN).
+  // fromStart asks for the whole log and no Run save.
+  SPECTATE_VIEW: 7
 };
 var ServerOp = {
   // Snapshot, to the joining player only.
@@ -1567,7 +1571,9 @@ var ServerOp = {
   REPLAY_TAIL: 111,
   // GroupQueueMessage, to the home lobby's players: its group queue moved on
   // (matchmaking/group).
-  GROUP_QUEUE: 112
+  GROUP_QUEUE: 112,
+  // SpectateRun, to the spectator that asked (ClientOp.SPECTATE_VIEW).
+  SPECTATE_RUN: 113
 };
 var BROADCAST_TARGET = "*";
 var SERVER_TARGET = "server";
@@ -1601,8 +1607,6 @@ var DEFAULT_CONFIG = {
   testingMode: false,
   integrityEnforced: false,
   achievementsEnabled: true,
-  tournamentsEnabled: false,
-  tournamentCreationRestricted: true,
   chatAllowlist: [],
   season: 0,
   queueAllowedModIds: [],
@@ -1627,9 +1631,7 @@ function mergeConfig(current, update) {
     "lobbyCreationEnabled",
     "testingMode",
     "integrityEnforced",
-    "achievementsEnabled",
-    "tournamentsEnabled",
-    "tournamentCreationRestricted"
+    "achievementsEnabled"
   ];
   for (const flag2 of flags) {
     const value = update[flag2];
@@ -1768,27 +1770,39 @@ function reporterIds(nk) {
 // src/moderation/bans.ts
 var MODERATION_COLLECTION = "moderation";
 var BANS_KEY = "bans";
-var BAN_TYPES = ["chat", "queue", "account"];
+var BAN_TYPES = ["chat", "queue", "account", "username"];
 function isBanType(value) {
   return typeof value === "string" && BAN_TYPES.indexOf(value) !== -1;
 }
 function isBan(value) {
   const b = value;
-  return typeof b === "object" && b !== null && typeof b.banId === "string" && typeof b.reason === "string" && (b.expiresAt === null || typeof b.expiresAt === "number" && Number.isFinite(b.expiresAt));
+  return typeof b === "object" && b !== null && typeof b.banId === "string" && typeof b.reason === "string" && (b.expiresAt === null || typeof b.expiresAt === "number" && Number.isFinite(b.expiresAt)) && (b.durationMs === void 0 || typeof b.durationMs === "number" && Number.isFinite(b.durationMs));
+}
+function isPending(ban) {
+  return ban.expiresAt === null && typeof ban.durationMs === "number";
+}
+function startedAt(ban, now) {
+  return isPending(ban) ? __spreadProps(__spreadValues({}, ban), { expiresAt: now + ban.durationMs }) : ban;
 }
 function activeBan(bans, type, now) {
   const ban = bans[type];
   if (!ban) return null;
   return ban.expiresAt === null || ban.expiresAt > now ? ban : null;
 }
-function longer(a, b) {
-  if (!a) return b;
-  if (a.expiresAt === null) return a;
-  if (b.expiresAt === null) return b;
-  return b.expiresAt > a.expiresAt ? b : a;
+function endOf(ban, now) {
+  return isPending(ban) ? now + ban.durationMs : ban.expiresAt;
 }
-function withBan(bans, type, ban) {
-  return __spreadProps(__spreadValues({}, bans), { [type]: longer(bans[type], ban) });
+function longer(a, b, now) {
+  if (!a) return b;
+  if (a.banId === b.banId) return isPending(b) && a.expiresAt !== null ? a : b;
+  const endA = endOf(a, now);
+  const endB = endOf(b, now);
+  if (endA === null) return a;
+  if (endB === null) return b;
+  return endB > endA ? b : a;
+}
+function withBan(bans, type, ban, now = Date.now()) {
+  return __spreadProps(__spreadValues({}, bans), { [type]: longer(bans[type], ban, now) });
 }
 function withoutBan(bans, banId) {
   const next = {};
@@ -1813,6 +1827,7 @@ function bansFromList(list) {
   let bans = {};
   for (const entry of list) {
     const ban = { banId: entry.banId, expiresAt: entry.expiresAt, reason: entry.reason };
+    if (typeof entry.durationMs === "number") ban.durationMs = entry.durationMs;
     if (isBanType(entry.type) && isBan(ban)) bans = withBan(bans, entry.type, ban);
   }
   return bans;
@@ -1868,6 +1883,182 @@ function banMessage(what, ban) {
 var ACCOUNT_BANNED = "Account banned";
 var NETWORK_BANNED = "Your network is banned from online play.";
 var NETWORK_BAN_MESSAGE = NETWORK_BANNED + " To appeal, email bmp@virtualized.dev";
+
+// ../packages/types/src/ban-name.ts
+var BAN_NAME_DECKS = [
+  "Magic",
+  "Nebula",
+  "Ghost",
+  "Abandoned",
+  "Checkered",
+  "Zodiac",
+  "Painted",
+  "Anaglyph",
+  "Plasma",
+  "Erratic"
+];
+var BAN_NAME_JOKERS = [
+  "Greedy",
+  "Lusty",
+  "Wrathful",
+  "Gluttonous",
+  "Jolly",
+  "Zany",
+  "Mad",
+  "Crazy",
+  "Droll",
+  "Sly",
+  "Wily",
+  "Clever",
+  "Devious",
+  "Crafty",
+  "Half",
+  "Stencil",
+  "Four Fingers",
+  "Mime",
+  "Credit Card",
+  "Ceremonial Dagger",
+  "Banner",
+  "Mystic Summit",
+  "Marble",
+  "Loyalty Card",
+  "8 Ball",
+  "Misprint",
+  "Dusk",
+  "Raised Fist",
+  "Chaos the Clown",
+  "Fibonacci",
+  "Steel",
+  "Scary Face",
+  "Abstract",
+  "Delayed Gratification",
+  "Hack",
+  "Pareidolia",
+  "Gros Michel",
+  "Even Steven",
+  "Odd Todd",
+  "Scholar",
+  "Business Card",
+  "Supernova",
+  "Ride the Bus",
+  "Space",
+  "Egg",
+  "Burglar",
+  "Blackboard",
+  "Runner",
+  "Ice Cream",
+  "DNA",
+  "Splash",
+  "Blue",
+  "Sixth Sense",
+  "Constellation",
+  "Hiker",
+  "Faceless",
+  "Green",
+  "Superposition",
+  "To Do List",
+  "Cavendish",
+  "Card Sharp",
+  "Red Card",
+  "Madness",
+  "Square",
+  "Seance",
+  "Riff-raff",
+  "Vampire",
+  "Shortcut",
+  "Hologram",
+  "Vagabond",
+  "Baron",
+  "Cloud 9",
+  "Rocket",
+  "Obelisk",
+  "Midas Mask",
+  "Luchador",
+  "Photograph",
+  "Gift Card",
+  "Turtle Bean",
+  "Erosion",
+  "Reserved Parking",
+  "Mail-In Rebate",
+  "To the Moon",
+  "Hallucination",
+  "Fortune Teller",
+  "Juggler",
+  "Drunkard",
+  "Stone",
+  "Golden",
+  "Lucky Cat",
+  "Baseball Card",
+  "Bull",
+  "Diet Cola",
+  "Trading Card",
+  "Flash Card",
+  "Popcorn",
+  "Spare Trousers",
+  "Ancient",
+  "Ramen",
+  "Walkie Talkie",
+  "Seltzer",
+  "Castle",
+  "Smiley Face",
+  "Campfire",
+  "Golden Ticket",
+  "Mr. Bones",
+  "Acrobat",
+  "Sock and Buskin",
+  "Swashbuckler",
+  "Troubadour",
+  "Certificate",
+  "Smeared",
+  "Throwback",
+  "Hanging Chad",
+  "Rough Gem",
+  "Bloodstone",
+  "Arrowhead",
+  "Onyx Agate",
+  "Glass",
+  "Showman",
+  "Flower Pot",
+  "Blueprint",
+  "Wee",
+  "Merry Andy",
+  "Oops! All 6s",
+  "The Idol",
+  "Seeing Double",
+  "Matador",
+  "Hit the Road",
+  "The Duo",
+  "The Trio",
+  "The Family",
+  "The Order",
+  "The Tribe",
+  "Stuntman",
+  "Invisible",
+  "Brainstorm",
+  "Satellite",
+  "Shoot the Moon",
+  "Driver's License",
+  "Cartomancer",
+  "Astronomer",
+  "Burnt",
+  "Bootstraps",
+  "Canio",
+  "Triboulet",
+  "Yorick",
+  "Chicot",
+  "Perkeo"
+];
+function hash(text, multiplier, seed) {
+  let h = seed;
+  for (let i = 0; i < text.length; i++) h = (h * multiplier + text.charCodeAt(i)) % 4294967296;
+  return h;
+}
+function banNameOf(playerId) {
+  const id = playerId.toLowerCase();
+  const deck = BAN_NAME_DECKS[hash(id, 33, 5381) % BAN_NAME_DECKS.length];
+  const joker = BAN_NAME_JOKERS[hash(id, 31, 52711) % BAN_NAME_JOKERS.length];
+  return `${deck} ${joker}`;
+}
 
 // src/shared/avatars/ids.ts
 var AVATAR_IDS = [
@@ -2130,11 +2321,19 @@ function displayNameOf(profile) {
   if (profile.useDiscordName && profile.discordUsername) return profile.discordUsername;
   return profile.steamName;
 }
-function playerView(userId, profile) {
+function banNameFor(nk, userId) {
+  return activeBan(readBans(nk, userId), "username", Date.now()) ? banNameOf(userId) : null;
+}
+function shownNameOf(nk, userId, profile) {
+  var _a;
+  return (_a = banNameFor(nk, userId)) != null ? _a : displayNameOf(profile);
+}
+function playerView(nk, userId, profile) {
   return {
     id: userId,
     steamName: profile.steamName,
-    displayName: displayNameOf(profile),
+    displayName: shownNameOf(nk, userId, profile),
+    usernameBanned: banNameFor(nk, userId) !== null,
     useDiscordName: profile.useDiscordName,
     preferredJoker: profile.preferredJoker,
     discordLinked: profile.discordIdHash !== null,
@@ -2242,49 +2441,6 @@ function releaseCode(nk, code, matchId) {
   if (entry && entry.matchId === matchId) {
     nk.storageDelete([keyOf(code)]);
   }
-}
-
-// src/tournament/lobby_draft.ts
-function draftOrderFor(settings, seeds, players) {
-  const deck = settings.deck;
-  if (!deck || deck.kind !== "draft") return void 0;
-  const seed = (id) => {
-    const i = seeds.indexOf(id);
-    return i === -1 ? Number.MAX_SAFE_INTEGER : i;
-  };
-  const [better, worse] = seed(players[0]) <= seed(players[1]) ? players : [players[1], players[0]];
-  if (deck.banOrder === "lower_seed_first") return { first: worse };
-  if (deck.banOrder === "lower_seed_last") return { first: better };
-  if (deck.banOrder === "previous_loser_first") return { loserFirst: true };
-  return void 0;
-}
-function afterTournamentGame(ref, placements) {
-  if (!ref.draft || !ref.draft.loserFirst || placements.length < 2) return ref;
-  let loser = null;
-  for (const p of placements) if (!loser || p.place > loser.place) loser = p;
-  const best = Math.min(...placements.map((p) => p.place));
-  if (!loser || loser.place === best) return ref;
-  return __spreadProps(__spreadValues({}, ref), { draft: __spreadProps(__spreadValues({}, ref.draft), { first: loser.playerId }) });
-}
-function parseLobbyRef(value) {
-  if (!value || typeof value !== "object") return void 0;
-  const { tournamentId, matchId, draft } = value;
-  if (typeof tournamentId !== "string" || typeof matchId !== "string") return void 0;
-  const ref = { tournamentId, matchId };
-  if (draft && typeof draft === "object") {
-    const d = draft;
-    const order = {};
-    if (typeof d.first === "string") order.first = d.first;
-    if (d.loserFirst === true) order.loserFirst = true;
-    if (order.first !== void 0 || order.loserFirst) ref.draft = order;
-  }
-  return ref;
-}
-function draftFirstIndex(ref, order) {
-  const first = ref && ref.draft ? ref.draft.first : void 0;
-  if (!first) return null;
-  const i = order.indexOf(first);
-  return i === -1 ? null : i;
 }
 
 // src/actions/setup.ts
@@ -2472,7 +2628,6 @@ function changed(game, now) {
 var startDraft = {
   key: "mpapi_setup_draft",
   reduce(lobby, ctx, params) {
-    var _a;
     const p = isPlainObject(params) ? params : {};
     const refusal = startRefusal(lobby, ctx, p.id);
     if (refusal) return { reject: refusal };
@@ -2503,8 +2658,7 @@ var startDraft = {
       pool,
       banned: [],
       order,
-      // A tournament lobby's ban order decides; any other lobby rolls.
-      first: (_a = draftFirstIndex(lobby.tournament, order)) != null ? _a : pickIndex(order.length, ctx.random),
+      first: pickIndex(order.length, ctx.random),
       schedule: turns,
       turn: 0,
       remaining: turns.length > 0 ? turns[0].count : 0,
@@ -2674,11 +2828,21 @@ function setupAfterDowntime(game, downtime) {
 
 // src/lobby/checkpoint.ts
 var CLAIM_TIMEOUT_MS = 3e4;
+function withoutPendingRunSaves(lobby) {
+  if (!lobby.game.runSavePending) return lobby;
+  const _a = lobby.game, { runSavePending } = _a, game = __objRest(_a, ["runSavePending"]);
+  return __spreadProps(__spreadValues({}, lobby), { game });
+}
 function checkpointOf(lobby, now) {
   if (lobby.closed || lobby.players.length === 0) return null;
   const gq = lobby.groupQueue;
   const parkedUntil = gq && gq.phase === "away" ? gq.until : 0;
-  return { lobby, at: now, claimedAt: null, expiresAt: Math.max(now + CHECKPOINT_TTL_MS, parkedUntil) };
+  return {
+    lobby: withoutPendingRunSaves(lobby),
+    at: now,
+    claimedAt: null,
+    expiresAt: Math.max(now + CHECKPOINT_TTL_MS, parkedUntil)
+  };
 }
 function isExpired(checkpoint, now) {
   return now >= checkpointExpiry(checkpoint);
@@ -2700,7 +2864,18 @@ function resumeFrom(checkpoint, now) {
     game: __spreadProps(__spreadValues({}, lobby.game), {
       settleFrom: settleFrom === null ? null : settleFrom + downtime,
       setup: setupAfterDowntime(lobby.game, downtime)
-    })
+    }),
+    sharedRules: lobby.sharedRules ? __spreadProps(__spreadValues({}, lobby.sharedRules), {
+      deadline: lobby.sharedRules.deadline + downtime
+    }) : void 0,
+    almanac: lobby.almanac ? __spreadProps(__spreadValues({}, lobby.almanac), {
+      offers: Object.fromEntries(
+        Object.entries(lobby.almanac.offers).map(([ante, offer]) => [
+          ante,
+          offer.deadline === void 0 ? offer : __spreadProps(__spreadValues({}, offer), { deadline: offer.deadline + downtime })
+        ])
+      )
+    }) : void 0
   });
 }
 function seatHoldersOf(lobby) {
@@ -2888,6 +3063,12 @@ function pullEntries(nk, limit) {
     } else if (entry.kind === "forfeit" || entry.kind === "notice") {
       userIds[entry.userId] = true;
       entries.push(__spreadValues({ key: object.key }, entry));
+    } else if (entry.kind === "ban_started") {
+      entries.push(__spreadValues({ key: object.key }, entry));
+    } else if (entry.kind === "contest") {
+      userIds[entry.by] = true;
+      userIds[entry.against] = true;
+      entries.push(__spreadValues({ key: object.key }, entry));
     } else {
       dropped.push(object.key);
     }
@@ -2939,6 +3120,44 @@ function noteReturn(nk, logger, userId, now) {
   }
 }
 
+// src/lobby/log_check.ts
+var FRAMING_OPCODES = { end: true, chk: true };
+function opcodeOf(line) {
+  return JSON.parse(line)[1];
+}
+function hashInput(lines) {
+  return `[${lines.filter((line) => !FRAMING_OPCODES[opcodeOf(line)]).join(",")}]`;
+}
+function claimedHash(lines) {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const event2 = JSON.parse(lines[i]);
+    if (event2[1] !== "chk") continue;
+    const args = event2[2];
+    return args && typeof args.carbon === "string" ? args.carbon : null;
+  }
+  return null;
+}
+function logHeldOf(log) {
+  var _a;
+  return log ? (_a = log.seq) != null ? _a : log.lines.length : 0;
+}
+function logGapsOf(log) {
+  if (!log || log.ahead === void 0) return 0;
+  return Math.max(0, log.ahead - logHeldOf(log));
+}
+function checkLog(log, sha256) {
+  if (!log) return { carbonHash: null, check: "unavailable" };
+  const carbonHash = claimedHash(log.lines);
+  if (logGapsOf(log) > 0) return { carbonHash, check: "incomplete" };
+  if (carbonHash === null || log.truncated)
+    return { carbonHash, check: "unavailable" };
+  const recomputed = sha256(hashInput(log.lines)).toLowerCase();
+  return {
+    carbonHash,
+    check: recomputed === carbonHash.toLowerCase() ? "match" : "mismatch"
+  };
+}
+
 // src/review/ranked.ts
 function isRankedGameMode(gameMode) {
   return gameMode.indexOf("ranked:") === 0;
@@ -2972,31 +3191,73 @@ function lobbyKindOfLabel(label) {
 }
 
 // src/lobby/active.ts
-function activeRunOf(lobby, userId) {
+function activeRunOf(lobby, userId, sha256) {
+  var _a, _b;
   const started = lobby.game.started;
   if (!started || lobby.closed) return null;
-  if (!started.players.some((p) => p.id === userId)) return null;
+  if (!isParticipant(lobby, userId)) return null;
   if (!lobby.players.some((p) => p.id === userId)) return null;
+  const lines = (_b = (_a = lobby.game.logs[userId]) == null ? void 0 : _a.lines) != null ? _b : [];
+  const { runSave, runSaveSkipped } = checkedRunSave(
+    lobby,
+    userId,
+    lines,
+    sha256
+  );
   return {
     runId: started.runId,
     code: lobby.code,
     modId: lobby.modId,
-    events: eventsOf(lobby.game.logs[userId]),
-    requiredStanding: lobby.requiredStanding || null
+    events: eventsOf(lines),
+    requiredStanding: lobby.requiredStanding || null,
+    runSave,
+    runSaveSkipped,
+    logText: hashInput(lines)
   };
 }
 function replayTailOf(lobby, userId) {
   const started = lobby.game.started;
   if (!started || lobby.closed) return null;
   if (!started.players.some((p) => p.id === userId)) return null;
-  const tails = started.players.filter((p) => p.id !== userId).map((p) => ({ playerId: p.id, events: eventsOf(lobby.game.logs[p.id]) })).filter((tail) => tail.events.length > 0);
+  const tails = started.players.filter((p) => p.id !== userId).map((p) => {
+    var _a, _b;
+    return {
+      playerId: p.id,
+      events: eventsOf((_b = (_a = lobby.game.logs[p.id]) == null ? void 0 : _a.lines) != null ? _b : [])
+    };
+  }).filter((tail) => tail.events.length > 0);
   return tails.length > 0 ? { runId: started.runId, tails } : null;
 }
-function eventsOf(log) {
-  return (log ? log.lines : []).map((line) => {
+function eventsOf(lines) {
+  return lines.map((line) => {
     const [t, opcode, args] = JSON.parse(line);
     return { t, opcode, args };
   });
+}
+function checkedRunSave(lobby, userId, lines, sha256) {
+  var _a;
+  const save = (_a = lobby.game.runSaves) == null ? void 0 : _a[userId];
+  if (!save) return { runSave: null, runSaveSkipped: null };
+  if (save.pos > lines.length)
+    return { runSave: null, runSaveSkipped: "beyond_log" };
+  if (sha256(hashInput(lines.slice(0, save.pos))).toLowerCase() !== save.hash.toLowerCase())
+    return { runSave: null, runSaveSkipped: "hash_mismatch" };
+  return {
+    runSave: { id: save.id, pos: save.pos, hash: save.hash, data: save.data },
+    runSaveSkipped: null
+  };
+}
+
+// src/lobby/presence.ts
+var PRESENCE_CAP = 400;
+function withPresence(lobby, event2) {
+  var _a;
+  if (!lobby.game.started) return lobby;
+  const kept = ((_a = lobby.game.presence) != null ? _a : []).concat([event2]).slice(-PRESENCE_CAP);
+  return __spreadProps(__spreadValues({}, lobby), { game: __spreadProps(__spreadValues({}, lobby.game), { presence: kept }) });
+}
+function startingPresence(started) {
+  return started.players.map((p) => ({ userId: p.id, kind: "joined", at: started.startedAt }));
 }
 
 // src/lobby/catch_up.ts
@@ -3233,8 +3494,8 @@ function everyone(lobby) {
   return lobby.players.map((p) => p.id);
 }
 function announce(lobby, reason, requeue = false) {
-  const view = viewOf(lobby);
-  const payload = view && __spreadProps(__spreadValues({}, view), { reason, requeue });
+  const view2 = viewOf(lobby);
+  const payload = view2 && __spreadProps(__spreadValues({}, view2), { reason, requeue });
   return { kind: "send", op: ServerOp.GROUP_QUEUE, payload, to: everyone(lobby) };
 }
 function withGroup(lobby, groupQueue) {
@@ -3393,7 +3654,7 @@ function newLobby(params) {
     rankedMode: params.rankedMode,
     allowedIds: params.allowedIds,
     gameMode: params.gameMode,
-    metadata: params.metadata ? __spreadValues({}, params.metadata) : {},
+    metadata: {},
     players: [],
     kickedIds: [],
     createdAt: params.now,
@@ -3405,8 +3666,7 @@ function newLobby(params) {
     actionBudget: {},
     groups: params.groups,
     teamPlan: params.teamPlan,
-    requiredStanding: params.requiredStanding,
-    tournament: params.tournament
+    requiredStanding: params.requiredStanding
   };
 }
 function emptyGame() {
@@ -3419,11 +3679,14 @@ function emptyGame() {
     logs: {}
   };
 }
+function isParticipant(lobby, userId) {
+  const started = lobby.game.started;
+  return !!started && started.players.some((p) => p.id === userId);
+}
 function lobbyType(lobby) {
   return lobby.allowedIds ? "public" : "private";
 }
 function isSpectatable(lobby) {
-  if (lobby.tournament) return false;
   return lobbyType(lobby) === "public" || lobby.metadata.spectatable === true;
 }
 function labelOf(lobby) {
@@ -3456,11 +3719,11 @@ function event(lobby, type, fields, to) {
   const payload = __spreadValues({ type, lobbyCode: lobby.code }, fields);
   return { kind: "send", op: ServerOp.EVENT, payload, to };
 }
-function rejectOp(userId, message) {
+function rejectOp(userId, message2) {
   return {
     kind: "send",
     op: ServerOp.ERROR,
-    payload: { message },
+    payload: { message: message2 },
     to: [userId]
   };
 }
@@ -3498,6 +3761,7 @@ function isCatchingUp(player) {
 function snapshotFor(lobby, userId, now = Date.now()) {
   const self = findPlayer(lobby, userId);
   return {
+    serverFeatures: { shared_pvp_rules: 2, almanac_draft: 1 },
     code: lobby.code,
     modId: lobby.modId,
     hostId: lobby.hostId,
@@ -3519,6 +3783,7 @@ function snapshotFor(lobby, userId, now = Date.now()) {
       started: lobby.game.started,
       reported: Object.keys(lobby.game.reports),
       resultPending: lobby.game.resultPending === true,
+      logSeq: logHeldOf(lobby.game.logs[userId]),
       setup: setupView(setupOf(lobby.game), now)
     },
     groupQueue: viewOf(lobby),
@@ -3533,9 +3798,10 @@ function join(lobby, userId, sessionId, info, now = Date.now()) {
     const wasAway = existing.awaySince !== null;
     const wasCatchingUp = isCatchingUp(existing);
     const back = __spreadProps(__spreadValues({}, existing), { sessionId, awaySince: null, catchingUpSince: null });
-    const next2 = __spreadProps(__spreadValues({}, lobby), {
-      players: lobby.players.map((p) => p.id === userId ? back : p)
-    });
+    const next2 = withPresence(
+      __spreadProps(__spreadValues({}, lobby), { players: lobby.players.map((p) => p.id === userId ? back : p) }),
+      { userId, kind: "rejoined", at: now }
+    );
     const out = [
       { kind: "setCurrent", userId },
       {
@@ -3568,10 +3834,13 @@ function join(lobby, userId, sessionId, info, now = Date.now()) {
     catchingUpSince: null,
     ownState: null
   };
-  const next = __spreadProps(__spreadValues({}, lobby), {
-    hostId: lobby.allowedIds && lobby.players.length === 0 ? userId : lobby.hostId,
-    players: lobby.players.concat([player])
-  });
+  const next = withPresence(
+    __spreadProps(__spreadValues({}, lobby), {
+      hostId: lobby.allowedIds && lobby.players.length === 0 ? userId : lobby.hostId,
+      players: lobby.players.concat([player])
+    }),
+    { userId, kind: "joined", at: now }
+  );
   const others = othersThan(next, userId);
   return {
     lobby: next,
@@ -3700,9 +3969,9 @@ function remove(lobby, userId, type, why) {
   }
   return closeIfAbandoned({ lobby: next, out });
 }
-function leave(lobby, userId) {
+function leave(lobby, userId, now = Date.now()) {
   if (!findPlayer(lobby, userId)) return { lobby, out: [] };
-  const step = remove(lobby, userId, "player_left", "member_left");
+  const step = remove(withPresence(lobby, { userId, kind: "left", at: now }), userId, "player_left", "member_left");
   return { lobby: step.lobby, out: step.out.concat([{ kind: "kick", userId }]) };
 }
 function disconnect(lobby, userId, sessionId, now) {
@@ -3711,9 +3980,12 @@ function disconnect(lobby, userId, sessionId, now) {
     return { lobby, out: [] };
   const away = __spreadProps(__spreadValues({}, player), { awaySince: now });
   const grouped = memberDisconnected(lobby, userId);
-  const marked = __spreadProps(__spreadValues({}, grouped.lobby), {
-    players: grouped.lobby.players.map((p) => p.id === userId ? away : p)
-  });
+  const marked = withPresence(
+    __spreadProps(__spreadValues({}, grouped.lobby), {
+      players: grouped.lobby.players.map((p) => p.id === userId ? away : p)
+    }),
+    { userId, kind: "disconnected", at: now }
+  );
   const transferred = isParked(marked) ? { lobby: marked, out: [] } : transferHostFrom(marked, userId);
   const out = grouped.out.concat([
     event(
@@ -3728,7 +4000,7 @@ function disconnect(lobby, userId, sessionId, now) {
     out: out.concat(transferred.out)
   });
 }
-function kick(lobby, byId, targetId) {
+function kick(lobby, byId, targetId, now = Date.now()) {
   if (lobby.hostId !== byId)
     return { lobby, out: [rejectOp(byId, "Only the host can kick players")] };
   if (lobbyType(lobby) === "public")
@@ -3737,9 +4009,9 @@ function kick(lobby, byId, targetId) {
     return { lobby, out: [rejectOp(byId, "You cannot kick yourself")] };
   if (!findPlayer(lobby, targetId))
     return { lobby, out: [rejectOp(byId, "Player is not in this lobby")] };
-  return removeKicked(lobby, targetId, { kickedBy: byId });
+  return removeKicked(lobby, targetId, { kickedBy: byId }, now);
 }
-function removeKicked(lobby, targetId, data) {
+function removeKicked(lobby, targetId, data, now) {
   const target = findPlayer(lobby, targetId);
   if (!target) return { lobby, out: [] };
   const announced = event(
@@ -3748,7 +4020,15 @@ function removeKicked(lobby, targetId, data) {
     { playerId: targetId, displayName: target.info.displayName, data },
     allIds(lobby)
   );
-  const marked = __spreadProps(__spreadValues({}, lobby), { kickedIds: lobby.kickedIds.concat([targetId]) });
+  const marked = withPresence(
+    __spreadProps(__spreadValues({}, lobby), { kickedIds: lobby.kickedIds.concat([targetId]) }),
+    __spreadValues({
+      userId: targetId,
+      kind: "kicked",
+      at: now,
+      by: String(data.kickedBy)
+    }, typeof data.reason === "string" ? { reason: data.reason } : {})
+  );
   const step = remove(marked, targetId, null, "member_kicked");
   return {
     lobby: step.lobby,
@@ -3757,9 +4037,9 @@ function removeKicked(lobby, targetId, data) {
     ])
   };
 }
-function adminRemove(lobby, userId, reason, onlyIfStarted = false) {
+function adminRemove(lobby, userId, reason, onlyIfStarted = false, now = Date.now()) {
   if (onlyIfStarted && lobby.game.started === null) return { lobby, out: [] };
-  return removeKicked(lobby, userId, { kickedBy: "server", reason });
+  return removeKicked(lobby, userId, { kickedBy: "server", reason }, now);
 }
 function adminView(lobby) {
   return {
@@ -3854,7 +4134,12 @@ function tick(lobby, now) {
     if (graceRanOut || catchUpLimitReached(lobby, current, now)) {
       const started = step.lobby.game.started;
       const forfeited = started && started.players.some((q) => q.id === p.id) ? [{ kind: "forfeited", userId: p.id, runId: started.runId, code: lobby.code, at: now, lobbyKind: lobbyKindOf(lobby) }] : [];
-      const removed = remove(step.lobby, p.id, "player_left", "member_disconnected");
+      const timedOut = withPresence(step.lobby, {
+        userId: p.id,
+        kind: graceRanOut ? "timed_out" : "catch_up_limit",
+        at: now
+      });
+      const removed = remove(timedOut, p.id, "player_left", "member_disconnected");
       const marked = forfeited.length > 0 && started ? __spreadProps(__spreadValues({}, removed.lobby), { forfeitedSeats: __spreadProps(__spreadValues({}, removed.lobby.forfeitedSeats || {}), { [p.id]: started.runId }) }) : removed.lobby;
       step = { lobby: marked, out: step.out.concat(forfeited, removed.out, toldAndKicked(step.lobby, current, graceRanOut)) };
     }
@@ -3960,6 +4245,25 @@ function spectateEvent(lobby, event2) {
   if (to.length === 0) return [];
   return [{ kind: "send", op: ServerOp.SPECTATE_EVENT, payload: event2, to }];
 }
+function spectateRunOf(lobby, userId, playerId, sha256, fromStart = false) {
+  var _a, _b;
+  if (!isSpectator(lobby, userId) || !isParticipant(lobby, playerId))
+    return { lobby, out: [] };
+  const lines = (_b = (_a = lobby.game.logs[playerId]) == null ? void 0 : _a.lines) != null ? _b : [];
+  const { runSave, runSaveSkipped } = fromStart ? { runSave: null, runSaveSkipped: null } : checkedRunSave(lobby, playerId, lines, sha256);
+  const pos = runSave ? runSave.pos : 0;
+  const payload = {
+    playerId,
+    runSave,
+    runSaveSkipped,
+    pos,
+    events: eventsOf(lines.slice(pos))
+  };
+  return {
+    lobby,
+    out: [{ kind: "send", op: ServerOp.SPECTATE_RUN, payload, to: [userId] }]
+  };
+}
 function spectatableLobbies(labels) {
   const lobbies = [];
   for (const raw of labels) {
@@ -4064,9 +4368,9 @@ function serverKindErrorMessage(error) {
 function checkServerKind(env, logger) {
   const result = serverSettings(env);
   if (!result.ok) {
-    const message = serverKindErrorMessage(result.error);
-    logger.error("Refusing to start: %s", message);
-    throw new Error(message);
+    const message2 = serverKindErrorMessage(result.error);
+    logger.error("Refusing to start: %s", message2);
+    throw new Error(message2);
   }
   logger.info("BMP server kind: %s", result.value.kind);
   return result.value;
@@ -4259,25 +4563,20 @@ var NotifyCode = {
   // {message, itemType, warnedAt}: a moderator's warning (service queue).
   // Persistent, so an offline player sees it at their next login.
   WARNED: 109,
-  // {runId, code, modId, status, place, rating}: the result of a run the
-  // player left before it settled (lobby/late_result.ts). Transient: an
-  // offline player reads it in their match history instead.
+  // {runId, code, modId, status, place, rating}: kept for older clients, which
+  // print it as a chat line. Transient. Current clients ignore it and read the
+  // same result from the stored Notification (112).
   RESULT_LATE: 110,
-  // {runId, code, modId, status, place, tied, players, rating}: a ranked run settled
-  // (lobby/late_result.ts). Sent to every player of it, leavers included.
-  // Transient: the match history shows the same result.
+  // {runId, code, modId, status, place, tied, players, rating}: kept for older
+  // clients, as RESULT_LATE. Transient.
   RESULT_RANKED: 111,
-  // In-client tournaments (tournament/effects.ts). Transient: the client
-  // reads tournament_mine at login for anything it missed.
-  // {tournamentId, name, matchId, kind: 'open' | 'series' | 'reminder',
-  // deadline, minutesLeft, opponent: {id, name}}: ready up for a match.
-  TOURNAMENT_MATCH: 112,
-  // {tournamentId, name, matchId, code, game}: the lobby for your game is
-  // ready; join it by code.
-  TOURNAMENT_LOBBY: 113,
-  // {tournamentId, name, kind, matchId?}: something changed (check-in open,
-  // started, a result, a dispute, finished, ...); refresh the view.
-  TOURNAMENT_UPDATED: 114
+  // {id, kind, params, sentAt}: a stored Notification (notification/store.ts).
+  // The live push of one that also waits unread in the store; the client
+  // marks it read once shown.
+  NOTIFICATION: 112,
+  // {text}: an Announcement, one chat line to every online player
+  // (announcement.ts). Transient; a client that does not know it ignores it.
+  ANNOUNCEMENT: 113
 };
 var CODES = Object.keys(NotifyCode).map((k) => NotifyCode[k]);
 function isNotifyCode(code) {
@@ -4582,7 +4881,7 @@ function runFlags(run, events, checks) {
   for (const player of run.players) {
     if (checks[player.id] === "mismatch") flags[player.id] = "hash_mismatch";
     else if (handCount(events[player.id]) * MIN_MS_PER_HAND > elapsedMs) flags[player.id] = "elapsed_time_gate";
-    else if (run.rankedMode && played && player.id in ((_a = run.reports) != null ? _a : {}) && checks[player.id] === "unavailable") flags[player.id] = "unverified_log";
+    else if (run.rankedMode && played && player.id in ((_a = run.reports) != null ? _a : {}) && (checks[player.id] === "unavailable" || checks[player.id] === "incomplete")) flags[player.id] = "unverified_log";
   }
   return flags;
 }
@@ -5105,6 +5404,109 @@ function callExpress(nk, logger, env, path, body) {
   return { status: response.code, body: parsed };
 }
 
+// src/notification/kinds.ts
+var NotificationKind = {
+  // A pending result ended after the player left.
+  RESULT_LATE: "result_late",
+  // A ranked result, told to every player it rated.
+  RESULT_RANKED: "result_ranked",
+  // A player withdrew their in-game Contest: the other players are told.
+  CONTEST_WITHDRAWN: "contest_withdrawn",
+  // A moderator decided a contested match.
+  CONTEST_DECIDED: "contest_decided",
+  // Staff voided a match.
+  RESULT_VOIDED: "result_voided",
+  // Staff set a match's result.
+  RESULT_CHANGED: "result_changed",
+  // Staff punished a player the recipient reported.
+  REPORT_ACTION: "report_action",
+  // A season ended: the player's place and rating on each board they are on.
+  SEASON_END: "season_end",
+  // An appeal was decided.
+  APPEAL_DECIDED: "appeal_decided",
+  // A chat, queue, account or username ban ended, by time or lifted early.
+  PUNISHMENT_ENDED: "punishment_ended",
+  // Staff gave the player a username ban: they now show as their Ban name.
+  USERNAME_BANNED: "username_banned"
+};
+
+// src/notification/store.ts
+var NOTIFICATIONS_COLLECTION = "notifications";
+var NOTIFICATION_TTL_MS = 30 * 24 * 60 * 60 * 1e3;
+var MAX_STORED_NOTIFICATIONS = 100;
+function isExpired2(notification, now) {
+  return now - notification.sentAt >= NOTIFICATION_TTL_MS;
+}
+function isStored(value) {
+  return typeof value.id === "string" && typeof value.kind === "string" && typeof value.sentAt === "number";
+}
+function readAll(nk, userId) {
+  const page = nk.storageList(
+    userId,
+    NOTIFICATIONS_COLLECTION,
+    MAX_STORED_NOTIFICATIONS + 1,
+    ""
+  );
+  const found = [];
+  for (const object of page.objects || []) {
+    if (!isStored(object.value)) continue;
+    found.push({
+      id: object.value.id,
+      kind: object.value.kind,
+      params: object.value.params || {},
+      sentAt: object.value.sentAt
+    });
+  }
+  return found.sort((a, b) => a.sentAt - b.sentAt || (a.id < b.id ? -1 : 1));
+}
+function remove2(nk, userId, ids) {
+  if (ids.length === 0) return;
+  nk.storageDelete(
+    ids.map((id) => ({
+      collection: NOTIFICATIONS_COLLECTION,
+      key: id,
+      userId
+    }))
+  );
+}
+function sendNotification(nk, userId, kind, params, now = Date.now()) {
+  const stored = {
+    id: nk.uuidv4(),
+    kind,
+    params: __spreadValues({}, params),
+    sentAt: now
+  };
+  const waiting = readAll(nk, userId);
+  const dropped = waiting.filter((n) => isExpired2(n, now)).map((n) => n.id);
+  const live = waiting.filter((n) => !isExpired2(n, now));
+  const overflow = live.slice(0, Math.max(0, live.length + 1 - MAX_STORED_NOTIFICATIONS)).map((n) => n.id);
+  remove2(nk, userId, dropped.concat(overflow));
+  nk.storageWrite([
+    {
+      collection: NOTIFICATIONS_COLLECTION,
+      key: stored.id,
+      userId,
+      value: __spreadValues({}, stored),
+      permissionRead: 0,
+      permissionWrite: 0
+    }
+  ]);
+  notify(nk, userId, NotifyCode.NOTIFICATION, kind, __spreadValues({}, stored), false);
+  return stored;
+}
+function listNotifications(nk, userId, now = Date.now()) {
+  const all = readAll(nk, userId);
+  remove2(
+    nk,
+    userId,
+    all.filter((n) => isExpired2(n, now)).map((n) => n.id)
+  );
+  return all.filter((n) => !isExpired2(n, now));
+}
+function markNotificationsRead(nk, userId, ids) {
+  remove2(nk, userId, ids);
+}
+
 // src/shared/storage.ts
 var LIST_PAGE2 = 100;
 function forEachStored(nk, owner, collection, visit) {
@@ -5115,6 +5517,225 @@ function forEachStored(nk, owner, collection, visit) {
     cursor = page.cursor || "";
   } while (cursor);
   return false;
+}
+
+// src/rating/elo.ts
+var INITIAL_HIDDEN_RATING = 600;
+var PLACEMENT_GAMES = 5;
+var K_ESTABLISHED = 40;
+var RATING_FLOOR = 100;
+var SOFT_RESET_ANCHOR = 1200;
+var ELO_SCALE = 1e3;
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+function effectiveK(gamesPlayed, performance) {
+  if (gamesPlayed >= PLACEMENT_GAMES) return K_ESTABLISHED;
+  const baseK = 200 - gamesPlayed * 40;
+  const placementK = baseK * (1 + clamp(performance, 0, 1));
+  return K_ESTABLISHED + (placementK - K_ESTABLISHED) / 2;
+}
+function expectedScore(ratingA, ratingB) {
+  return 1 / (1 + __pow(10, (ratingB - ratingA) / ELO_SCALE));
+}
+function compute1v1(a, b, outcome) {
+  const ea = expectedScore(a.rating, b.rating);
+  const eb = 1 - ea;
+  let sa;
+  let sb;
+  if (outcome === "a_wins") {
+    sa = 1;
+    sb = 0;
+  } else if (outcome === "b_wins") {
+    sa = 0;
+    sb = 1;
+  } else {
+    sa = 0.5;
+    sb = 0.5;
+  }
+  const ka = effectiveK(a.gamesPlayed, a.performance);
+  const kb = effectiveK(b.gamesPlayed, b.performance);
+  return {
+    deltaA: Math.round(ka * (sa - ea)),
+    deltaB: Math.round(kb * (sb - eb))
+  };
+}
+function computeFFA(players) {
+  const n = players.length;
+  if (n < 2) return new Map(players.map((p) => [p.playerId, 0]));
+  const kDivisor = n - 1;
+  const deltas = /* @__PURE__ */ new Map();
+  for (const p of players) {
+    const kp = effectiveK(p.gamesPlayed, p.performance) / kDivisor;
+    let sum = 0;
+    for (const q of players) {
+      if (q.playerId === p.playerId) continue;
+      const score = p.place < q.place ? 1 : p.place > q.place ? 0 : 0.5;
+      const ep = expectedScore(p.rating, q.rating);
+      sum += kp * (score - ep);
+    }
+    deltas.set(p.playerId, Math.round(sum));
+  }
+  return deltas;
+}
+function computeTeam(teams, winnerTeamIndex) {
+  const deltas = /* @__PURE__ */ new Map();
+  if (teams.length !== 2) {
+    for (const team of teams) {
+      for (const p of team) deltas.set(p.playerId, 0);
+    }
+    return deltas;
+  }
+  const avgRating = (team) => team.reduce((sum, p) => sum + p.rating, 0) / team.length;
+  const avgPerformance = (team) => team.reduce((sum, p) => sum + p.performance, 0) / team.length;
+  const avgGamesPlayed = (team) => team.reduce((sum, p) => sum + p.gamesPlayed, 0) / team.length;
+  const loserTeamIndex = winnerTeamIndex === 0 ? 1 : 0;
+  const winner = teams[winnerTeamIndex];
+  const loser = teams[loserTeamIndex];
+  const winnerAvg = {
+    rating: avgRating(winner),
+    gamesPlayed: avgGamesPlayed(winner),
+    performance: avgPerformance(winner)
+  };
+  const loserAvg = {
+    rating: avgRating(loser),
+    gamesPlayed: avgGamesPlayed(loser),
+    performance: avgPerformance(loser)
+  };
+  const { deltaA, deltaB } = compute1v1(winnerAvg, loserAvg, "a_wins");
+  for (const p of winner) deltas.set(p.playerId, deltaA);
+  for (const p of loser) deltas.set(p.playerId, deltaB);
+  return deltas;
+}
+function applySoftReset(rating) {
+  const pulled = Math.round(INITIAL_HIDDEN_RATING + (rating - INITIAL_HIDDEN_RATING) / 2);
+  return Math.min(pulled, SOFT_RESET_ANCHOR);
+}
+function detectRatingMode(placements) {
+  if (placements.some((p) => p.teamId)) return "team";
+  if (placements.length === 2) return "solo";
+  return "ffa";
+}
+function computeRatingDeltas(mode, placements, ratings) {
+  var _a, _b;
+  if (mode === "solo") {
+    const [a, b] = placements;
+    const ra = ratings.get(a.playerId);
+    const rb = ratings.get(b.playerId);
+    const outcome = a.place < b.place ? "a_wins" : b.place < a.place ? "b_wins" : "draw";
+    const { deltaA, deltaB } = compute1v1(
+      { rating: ra.rating, gamesPlayed: ra.gamesPlayed, performance: (_a = a.performance) != null ? _a : 0 },
+      { rating: rb.rating, gamesPlayed: rb.gamesPlayed, performance: (_b = b.performance) != null ? _b : 0 },
+      outcome
+    );
+    return /* @__PURE__ */ new Map([
+      [a.playerId, deltaA],
+      [b.playerId, deltaB]
+    ]);
+  }
+  if (mode === "ffa") {
+    return computeFFA(
+      placements.map((p) => {
+        var _a2;
+        const r = ratings.get(p.playerId);
+        return {
+          playerId: p.playerId,
+          rating: r.rating,
+          gamesPlayed: r.gamesPlayed,
+          performance: (_a2 = p.performance) != null ? _a2 : 0,
+          place: p.place
+        };
+      })
+    );
+  }
+  const teamMap = /* @__PURE__ */ new Map();
+  for (const p of placements) {
+    const tid = p.teamId;
+    if (!teamMap.has(tid)) teamMap.set(tid, []);
+    teamMap.get(tid).push(p);
+  }
+  const teamEntries = Array.from(teamMap.entries());
+  const winnerTeamPlace = Math.min(
+    ...teamEntries.map(([, members]) => Math.min(...members.map((m) => m.place)))
+  );
+  const winnerTeamIdx = teamEntries.findIndex(
+    ([, members]) => Math.min(...members.map((m) => m.place)) === winnerTeamPlace
+  );
+  const teams = teamEntries.map(
+    ([, members]) => members.map((m) => {
+      var _a2;
+      const r = ratings.get(m.playerId);
+      return {
+        playerId: m.playerId,
+        rating: r.rating,
+        gamesPlayed: r.gamesPlayed,
+        performance: (_a2 = m.performance) != null ? _a2 : 0
+      };
+    })
+  );
+  return computeTeam(teams, winnerTeamIdx);
+}
+
+// src/rating/board_sync.ts
+function syncLeaderboardEntry(nk, logger, board, metadata, userId, name, record) {
+  try {
+    nk.leaderboardCreate(board, true, "desc", "set", null, metadata);
+    if (record && record.gamesPlayed >= PLACEMENT_GAMES) {
+      nk.leaderboardRecordWrite(
+        board,
+        userId,
+        name,
+        record.rating,
+        record.wins,
+        {
+          losses: record.losses,
+          gamesPlayed: record.gamesPlayed,
+          seasonBest: record.seasonBest
+        },
+        "set"
+      );
+    } else {
+      try {
+        nk.leaderboardRecordDelete(board, userId);
+      } catch (err2) {
+      }
+    }
+  } catch (e) {
+    logger.warn("Leaderboard update on %s for %s failed: %v", board, userId, e);
+  }
+}
+
+// src/moderation/username_ban.ts
+function boardParts(board) {
+  const parts = board.split(":");
+  if (parts.length < 3) return null;
+  return { modId: parts.slice(0, parts.length - 2).join(":"), mode: parts[parts.length - 2] };
+}
+function renameLeaderboardEntries(nk, logger, userId, name) {
+  const boards = [];
+  forEachStored(nk, userId, RATINGS_COLLECTION, (o) => {
+    boards.push({ board: o.key, record: o.value });
+  });
+  for (const { board, record } of boards) {
+    const metadata = boardParts(board);
+    if (metadata) syncLeaderboardEntry(nk, logger, board, metadata, userId, name, record);
+  }
+}
+function showNameChange(nk, logger, userId) {
+  const stored = readProfile(nk, userId);
+  if (!stored) return;
+  profileChanged(nk, userId, stored.profile);
+  renameLeaderboardEntries(nk, logger, userId, shownNameOf(nk, userId, stored.profile));
+}
+
+// src/moderation/online.ts
+var NOTIFICATIONS_STREAM = 0;
+function isOnline(nk, userId) {
+  try {
+    return nk.streamUserList({ mode: NOTIFICATIONS_STREAM, subject: userId }, true, true).length > 0;
+  } catch (e) {
+    return false;
+  }
 }
 
 // src/moderation/enforce.ts
@@ -5166,10 +5787,42 @@ function enforceAccountBan(nk, userId, ban) {
   removeFromLobby(nk, userId, "banned", false);
   nk.usersBanId([userId]);
 }
-function applyBan(nk, logger, userId, type, ban) {
-  const bans = withBan(readBans(nk, userId), type, ban);
+function startPendingBans(nk, userId, now) {
+  const before = readBans(nk, userId);
+  const after = {};
+  const started = [];
+  for (const type of BAN_TYPES) {
+    const ban = before[type];
+    if (!ban) continue;
+    if (!isPending(ban)) {
+      after[type] = ban;
+      continue;
+    }
+    const next = startedAt(ban, now);
+    after[type] = next;
+    started.push({ banId: next.banId, expiresAt: next.expiresAt });
+  }
+  if (started.length === 0) return before;
+  writeBans(nk, userId, after);
+  for (const s of started) enqueue(nk, __spreadValues({ kind: "ban_started", at: now }, s));
+  if (after.account && before.account !== after.account) writeIndex(nk, userId, after.account);
+  return after;
+}
+function applyBan(nk, logger, userId, type, banIn) {
+  var _a, _b;
+  const before = readBans(nk, userId);
+  let bans = withBan(before, type, banIn);
   writeBans(nk, userId, bans);
-  pushBan(nk, userId, type, ban);
+  let ban = banIn;
+  if (type !== "username" && isPending(bans[type]) && isOnline(nk, userId)) {
+    bans = startPendingBans(nk, userId, Date.now());
+    if (((_a = bans[type]) == null ? void 0 : _a.banId) === banIn.banId) ban = bans[type];
+  }
+  if (type === "username") {
+    showNameChange(nk, logger, userId);
+    if (((_b = before.username) == null ? void 0 : _b.banId) !== ban.banId)
+      sendNotification(nk, userId, NotificationKind.USERNAME_BANNED, { banName: banNameOf(userId) });
+  } else pushBan(nk, userId, type, ban);
   if (type === "queue") removeFromLobby(nk, userId, "banned", true);
   if (type === "account" && bans.account) enforceAccountBan(nk, userId, bans.account);
   logger.info("Applied %s ban %s to %s", type, ban.banId, userId);
@@ -5186,6 +5839,7 @@ function liftBan(nk, logger, userId, banId) {
   const after = withoutBan(before, banId);
   writeBans(nk, userId, after);
   releaseAccount(nk, userId, before, after);
+  if (before.username && !after.username) showNameChange(nk, logger, userId);
   logger.info("Lifted ban %s of %s", banId, userId);
   return after;
 }
@@ -5219,6 +5873,10 @@ function checkLoginBan(nk, logger, key, now) {
   const objects = nk.storageRead([{ collection: BAN_INDEX_COLLECTION, key, userId: SYSTEM_USER_ID }]);
   if (objects.length === 0) return;
   const entry = objects[0].value;
+  if (isPending(entry.ban) && accountExists(nk, entry.userId)) {
+    const started = startPendingBans(nk, entry.userId, now).account;
+    if (started && started.banId === entry.ban.banId) entry.ban = started;
+  }
   if (activeBan({ account: entry.ban }, "account", now))
     throw runtimeError(PERMISSION_DENIED, banMessage(ACCOUNT_BANNED, entry.ban));
   if (!accountExists(nk, entry.userId)) {
@@ -5241,9 +5899,9 @@ function forgetBanIndex(nk, steamIdHashes, now) {
   if (steamIdHashes.length === 0) return { deleted: 0 };
   const forgotten = {};
   const entries = nk.storageRead(
-    steamIdHashes.map((hash) => ({
+    steamIdHashes.map((hash2) => ({
       collection: BAN_INDEX_COLLECTION,
-      key: BAN_INDEX_CUSTOM_PREFIX + STEAM_HASH_CUSTOM_ID_PREFIX + hash,
+      key: BAN_INDEX_CUSTOM_PREFIX + STEAM_HASH_CUSTOM_ID_PREFIX + hash2,
       userId: SYSTEM_USER_ID
     }))
   );
@@ -5337,8 +5995,8 @@ function withoutStale(hashes, now) {
   const cutoff = now - IP_HASH_DAYS * DAY_MS;
   let changed2 = false;
   const next = {};
-  for (const hash of Object.keys(hashes)) {
-    if (hashes[hash] > cutoff) next[hash] = hashes[hash];
+  for (const hash2 of Object.keys(hashes)) {
+    if (hashes[hash2] > cutoff) next[hash2] = hashes[hash2];
     else changed2 = true;
   }
   return changed2 ? next : hashes;
@@ -5391,22 +6049,22 @@ function writeNetworkBan(nk, ban) {
     }, SERVER_ONLY)
   ]);
 }
-function readIndex(nk, hash) {
+function readIndex(nk, hash2) {
   const objects = nk.storageRead([
     {
       collection: NETWORK_BAN_INDEX_COLLECTION,
-      key: hash,
+      key: hash2,
       userId: SYSTEM_USER_ID
     }
   ]);
   return objects.length === 0 ? [] : objects[0].value.banIds || [];
 }
-function writeIndex2(nk, hash, banIds) {
+function writeIndex2(nk, hash2, banIds) {
   if (banIds.length === 0) {
     nk.storageDelete([
       {
         collection: NETWORK_BAN_INDEX_COLLECTION,
-        key: hash,
+        key: hash2,
         userId: SYSTEM_USER_ID
       }
     ]);
@@ -5416,7 +6074,7 @@ function writeIndex2(nk, hash, banIds) {
   nk.storageWrite([
     __spreadValues({
       collection: NETWORK_BAN_INDEX_COLLECTION,
-      key: hash,
+      key: hash2,
       userId: SYSTEM_USER_ID,
       value
     }, SERVER_ONLY)
@@ -5427,16 +6085,16 @@ function clientNetworkHash(ctx, nk, settings) {
   if (!settings.networkBans || !salt || !ctx.clientIp) return null;
   return networkHash((input) => nk.sha256Hash(input), salt, ctx.clientIp);
 }
-function recordNetworkLogin(nk, userId, hash, now) {
+function recordNetworkLogin(nk, userId, hash2, now) {
   const hashes = __spreadValues({}, withoutStale(readIpHashes(nk, userId), now));
-  hashes[hash] = now;
+  hashes[hash2] = now;
   writeIpHashes(nk, userId, hashes);
 }
-function isNetworkBanned(nk, hash) {
-  return readIndex(nk, hash).length > 0;
+function isNetworkBanned(nk, hash2) {
+  return readIndex(nk, hash2).length > 0;
 }
-function networkBanIdsOn(nk, hash) {
-  return readIndex(nk, hash);
+function networkBanIdsOn(nk, hash2) {
+  return readIndex(nk, hash2);
 }
 function banNetworks(nk, settings, userId, ban, now) {
   if (!settings.networkBans || ban.expiresAt !== null) return false;
@@ -5449,21 +6107,21 @@ function banNetworks(nk, settings, userId, ban, now) {
     bannedAt: now,
     liftedAt: null
   });
-  for (const hash of hashes) {
-    const banIds = readIndex(nk, hash);
+  for (const hash2 of hashes) {
+    const banIds = readIndex(nk, hash2);
     if (banIds.indexOf(ban.banId) === -1)
-      writeIndex2(nk, hash, banIds.concat([ban.banId]));
+      writeIndex2(nk, hash2, banIds.concat([ban.banId]));
   }
   return true;
 }
 function liftNetworkBan(nk, banId, now) {
   const ban = readNetworkBan(nk, banId);
   if (!ban || ban.liftedAt !== null) return false;
-  for (const hash of ban.hashes)
+  for (const hash2 of ban.hashes)
     writeIndex2(
       nk,
-      hash,
-      readIndex(nk, hash).filter((id) => id !== banId)
+      hash2,
+      readIndex(nk, hash2).filter((id) => id !== banId)
     );
   writeNetworkBan(nk, __spreadProps(__spreadValues({}, ban), { hashes: [], liftedAt: now }));
   return true;
@@ -5478,7 +6136,7 @@ function listNetworkBans(nk) {
 function networkBansFor(nk, userId) {
   const own = readIpHashes(nk, userId);
   return listNetworkBans(nk).filter(
-    (ban) => ban.userId === userId || ban.hashes.some((hash) => hash in own)
+    (ban) => ban.userId === userId || ban.hashes.some((hash2) => hash2 in own)
   ).map(viewOf2);
 }
 function purgeIpHashes(nk, now, max) {
@@ -5527,7 +6185,7 @@ function withResolvedMutes(profile, resolved) {
     unresolvedMutedPlayerIds: profile.unresolvedMutedPlayerIds.filter((id) => found.indexOf(id) === -1)
   });
 }
-function loginResponse(userId, profile, config, settings) {
+function loginResponse(nk, userId, profile, config, settings) {
   const tosRequired = settings.noticeRequired && profile.tosAcceptedVersion < NOTICE_VERSION;
   return {
     tosRequired,
@@ -5535,12 +6193,12 @@ function loginResponse(userId, profile, config, settings) {
     tosUpdate: tosRequired && profile.tosAcceptedVersion > 0,
     // The age question is still open (with tosRequired, inside the Notice).
     ageRequired: !profile.ageAnswered,
-    player: playerView(userId, profile),
+    player: playerView(nk, userId, profile),
     serverConfig: clientConfig(config)
   };
 }
 function syncDisplayName(nk, userId, profile) {
-  const name = displayNameOf(profile);
+  const name = shownNameOf(nk, userId, profile);
   if (nk.accountGetId(userId).user.displayName !== name)
     nk.accountUpdateId(userId, null, name, null, null, null, null, null);
 }
@@ -5579,6 +6237,7 @@ function rpcSessionInit(ctx, logger, nk, payload) {
     writeBans(nk, userId, bans);
     logger.info("Synced player %s from Postgres player %s", userId, sync.playerId);
   }
+  startPendingBans(nk, userId, Date.now());
   const accountBan = activeBan(readBans(nk, userId), "account", Date.now());
   if (accountBan) {
     enforceAccountBan(nk, userId, accountBan);
@@ -5589,11 +6248,11 @@ function rpcSessionInit(ctx, logger, nk, payload) {
   if (profile.discordIdHash) recordMilestone(nk, logger, userId, "discordLinked", profile.privileges);
   writeIntegrity(nk, userId, UNVERIFIED);
   clearModReport(nk, userId);
-  return JSON.stringify(loginResponse(userId, profile, readConfig(nk), settingsOf(ctx)));
+  return JSON.stringify(loginResponse(nk, userId, profile, readConfig(nk), settingsOf(ctx)));
 }
 function rpcTosAccept(ctx, logger, nk, payload) {
   const userId = requireUser(ctx);
-  const eligible = parsePayload(payload).chatEligible;
+  const eligible2 = parsePayload(payload).chatEligible;
   const config = readConfig(nk);
   const settings = settingsOf(ctx);
   const acceptedAt = Date.now();
@@ -5602,10 +6261,10 @@ function rpcTosAccept(ctx, logger, nk, payload) {
     userId,
     (current) => {
       const next = settings.noticeRequired ? __spreadProps(__spreadValues({}, current), { tosAcceptedVersion: NOTICE_VERSION, noticeAcceptedAt: acceptedAt }) : __spreadValues({}, current);
-      if (typeof eligible === "boolean") {
+      if (typeof eligible2 === "boolean") {
         next.ageAnswered = true;
-        next.chatEnabled = eligible;
-        next.chatBlocked = !eligible;
+        next.chatEnabled = eligible2;
+        next.chatBlocked = !eligible2;
       }
       return next;
     },
@@ -5613,7 +6272,7 @@ function rpcTosAccept(ctx, logger, nk, payload) {
   );
   if (settings.noticeRequired)
     enqueue(nk, { kind: "notice", at: acceptedAt, userId, version: NOTICE_VERSION });
-  return JSON.stringify(loginResponse(userId, profile, config, settings));
+  return JSON.stringify(loginResponse(nk, userId, profile, config, settings));
 }
 
 // src/player/rpc.ts
@@ -5628,11 +6287,11 @@ function pushToLobby(nk, userId, info) {
   nk.matchSignal(current.matchId, JSON.stringify(signal2));
 }
 function accountUpdated(nk, userId, profile) {
-  notify(nk, userId, NotifyCode.ACCOUNT_UPDATED, "account_updated", { player: playerView(userId, profile) });
+  notify(nk, userId, NotifyCode.ACCOUNT_UPDATED, "account_updated", { player: playerView(nk, userId, profile) });
 }
 function profileChanged(nk, userId, profile) {
   syncDisplayName(nk, userId, profile);
-  pushToLobby(nk, userId, { displayName: displayNameOf(profile), preferredJoker: profile.preferredJoker });
+  pushToLobby(nk, userId, { displayName: shownNameOf(nk, userId, profile), preferredJoker: profile.preferredJoker });
   accountUpdated(nk, userId, profile);
 }
 function rpcProfileSetDisplay(ctx, logger, nk, payload) {
@@ -5649,9 +6308,9 @@ function rpcProfileSetDisplay(ctx, logger, nk, payload) {
     ctx.username
   );
   syncDisplayName(nk, userId, profile);
-  pushToLobby(nk, userId, { displayName: displayNameOf(profile), preferredJoker: profile.preferredJoker });
+  pushToLobby(nk, userId, { displayName: shownNameOf(nk, userId, profile), preferredJoker: profile.preferredJoker });
   accountUpdated(nk, userId, profile);
-  return JSON.stringify({ player: playerView(userId, profile) });
+  return JSON.stringify({ player: playerView(nk, userId, profile) });
 }
 function rpcProfileSetJoker(ctx, logger, nk, payload) {
   const userId = requireUser(ctx);
@@ -5668,9 +6327,9 @@ function rpcProfileSetJoker(ctx, logger, nk, payload) {
     },
     ctx.username
   );
-  pushToLobby(nk, userId, { displayName: displayNameOf(profile), preferredJoker: profile.preferredJoker });
+  pushToLobby(nk, userId, { displayName: shownNameOf(nk, userId, profile), preferredJoker: profile.preferredJoker });
   accountUpdated(nk, userId, profile);
-  return JSON.stringify({ player: playerView(userId, profile) });
+  return JSON.stringify({ player: playerView(nk, userId, profile) });
 }
 function rpcProfileSetMods(ctx, logger, nk, payload) {
   const userId = requireUser(ctx);
@@ -5911,19 +6570,19 @@ function rpcAvatarCatalog(ctx, logger, nk, payload) {
 function rpcAdminAvatarsFor(ctx, logger, nk, payload) {
   requireServer(ctx);
   const input = parsePayload(payload);
-  let view;
+  let view2;
   if (input.userId !== void 0) {
     if (typeof input.userId !== "string" || !USER_ID2.test(input.userId)) throw runtimeError(INVALID_ARGUMENT, "Invalid userId");
     if (!readProfile(nk, input.userId)) throw runtimeError(NOT_FOUND, "No such player");
-    view = viewOf3(nk, input.userId, "");
+    view2 = viewOf3(nk, input.userId, "");
   } else {
     const privileges = input.privileges;
     if (!Array.isArray(privileges) || !privileges.every((p) => typeof p === "string" && PRIVILEGE.test(p)))
       throw runtimeError(INVALID_ARGUMENT, "userId or privileges is required");
     const progress = emptyProgress();
-    view = catalogView(progress, { privileges, unlocked: [] }, "j_joker", readConfig(nk).achievementsEnabled);
+    view2 = catalogView(progress, { privileges, unlocked: [] }, "j_joker", readConfig(nk).achievementsEnabled);
   }
-  return JSON.stringify(__spreadProps(__spreadValues({}, view), { jokers: view.avatars.filter((a) => a.unlocked).map((a) => a.id) }));
+  return JSON.stringify(__spreadProps(__spreadValues({}, view2), { jokers: view2.avatars.filter((a) => a.unlocked).map((a) => a.id) }));
 }
 function testingRpcsAllowed(ctx) {
   return settingsOf(ctx).testingRpcs;
@@ -6017,35 +6676,6 @@ function eventsByPlayer(logs) {
   return events;
 }
 
-// src/lobby/log_check.ts
-var FRAMING_OPCODES = { end: true, chk: true };
-function opcodeOf(line) {
-  return JSON.parse(line)[1];
-}
-function hashInput(lines) {
-  return `[${lines.filter((line) => !FRAMING_OPCODES[opcodeOf(line)]).join(",")}]`;
-}
-function claimedHash(lines) {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const event2 = JSON.parse(lines[i]);
-    if (event2[1] !== "chk") continue;
-    const args = event2[2];
-    return args && typeof args.carbon === "string" ? args.carbon : null;
-  }
-  return null;
-}
-function checkLog(log, sha256) {
-  if (!log) return { carbonHash: null, check: "unavailable" };
-  const carbonHash = claimedHash(log.lines);
-  if (carbonHash === null || log.truncated)
-    return { carbonHash, check: "unavailable" };
-  const recomputed = sha256(hashInput(log.lines)).toLowerCase();
-  return {
-    carbonHash,
-    check: recomputed === carbonHash.toLowerCase() ? "match" : "mismatch"
-  };
-}
-
 // src/lobby/storage.ts
 function myRunKey(run) {
   const reversed = String(9999999999999 - run.endedAt).padStart(13, "0");
@@ -6063,16 +6693,20 @@ function logChecksOf(run, logs, sha256) {
 function runWrites(run, logs, sha256) {
   const checks = {};
   const logChecks = {};
+  const logGaps = {};
+  const logHeld = {};
   for (const player of run.players) {
     checks[player.id] = checkLog(logs[player.id], sha256);
     logChecks[player.id] = checks[player.id].check;
+    logGaps[player.id] = logGapsOf(logs[player.id]);
+    logHeld[player.id] = logHeldOf(logs[player.id]);
   }
   const writes = [
     {
       collection: RUNS_COLLECTION,
       key: run.runId,
       userId: SYSTEM_USER_ID,
-      value: __spreadProps(__spreadValues({}, run), { logChecks }),
+      value: __spreadProps(__spreadValues({}, run), { logChecks, logGaps, logHeld }),
       permissionRead: 2,
       permissionWrite: 0
     }
@@ -6087,6 +6721,7 @@ function runWrites(run, logs, sha256) {
         lines: log ? log.lines : [],
         eventCount: log ? log.lines.length : 0,
         truncated: log ? log.truncated : false,
+        gaps: logGaps[player.id],
         carbonHash: checks[player.id].carbonHash,
         check: checks[player.id].check
       },
@@ -6629,7 +7264,7 @@ function partitionTeams(groups) {
 var QUEUE_COLLECTION = "queue_presence";
 var LIST_PAGE4 = 100;
 var MATCH_LIST_LIMIT = 100;
-var NOTIFICATIONS_STREAM = 0;
+var NOTIFICATIONS_STREAM2 = 0;
 var TOMBSTONE_MS = 6e4;
 var MOD_ID_PATTERN3 = /^[A-Za-z0-9_.-]{1,64}$/;
 function recordKey(modId, gameMode) {
@@ -6746,7 +7381,7 @@ function writeGroupRecords(nk, record, members) {
   );
 }
 function sessionsOf(nk, userId) {
-  return nk.streamUserList({ mode: NOTIFICATIONS_STREAM, subject: userId }, true, true).map((p) => p.sessionId);
+  return nk.streamUserList({ mode: NOTIFICATIONS_STREAM2, subject: userId }, true, true).map((p) => p.sessionId);
 }
 function liveTicketHolders(nk, userIds, exceptTicket) {
   return userIds.filter((userId) => {
@@ -6981,19 +7616,19 @@ function requeuePartiesOf(nk, partyIds) {
 }
 
 // src/standing/changed.ts
-var NOTIFICATIONS_STREAM2 = 0;
+var NOTIFICATIONS_STREAM3 = 0;
 var RANKED_PREFIX = "ranked:";
-function isOnline(nk, userId) {
-  return nk.streamUserList({ mode: NOTIFICATIONS_STREAM2, subject: userId }, true, true).length > 0;
+function isOnline2(nk, userId) {
+  return nk.streamUserList({ mode: NOTIFICATIONS_STREAM3, subject: userId }, true, true).length > 0;
 }
 function announceStandings(nk, settings, now) {
   const config = readConfig(nk);
   let told = 0;
   for (const userId of reporterIds(nk)) {
-    if (!isOnline(nk, userId)) continue;
-    const view = standingFor(nk, settings, userId, now, config);
-    notify(nk, userId, NotifyCode.STANDING_CHANGED, "standing_changed", __spreadValues({}, view));
-    pushToLobby(nk, userId, { standing: view.standing });
+    if (!isOnline2(nk, userId)) continue;
+    const view2 = standingFor(nk, settings, userId, now, config);
+    notify(nk, userId, NotifyCode.STANDING_CHANGED, "standing_changed", __spreadValues({}, view2));
+    pushToLobby(nk, userId, { standing: view2.standing });
     told++;
   }
   return told;
@@ -7088,7 +7723,8 @@ function logsOf(nk, run, withEvents) {
       eventCount: log.eventCount || 0,
       truncated: log.truncated === true,
       carbonHash: (_a = log.carbonHash) != null ? _a : null,
-      check: log.check || "unavailable"
+      check: log.check || "unavailable",
+      gaps: log.gaps || 0
     }, withEvents ? { events: tuplesOfStored(log) } : {});
   }
   return logs;
@@ -7108,8 +7744,8 @@ function rpcAdminRunSetResult(ctx, logger, nk, payload) {
   if (!placements) throw runtimeError(INVALID_ARGUMENT, "placements must be a list of {playerId, place}");
   const overturn = overturnRun(run, placements, Date.now());
   if (!overturn.ok) {
-    const message = overturn.refusal.kind === "players_differ" ? "placements must place exactly the run's players" : overturn.refusal.kind === "unchanged" ? "That is already the recorded result" : "placements must be a list of {playerId, place}";
-    throw runtimeError(INVALID_ARGUMENT, message);
+    const message2 = overturn.refusal.kind === "players_differ" ? "placements must place exactly the run's players" : overturn.refusal.kind === "unchanged" ? "That is already the recorded result" : "placements must be a list of {playerId, place}";
+    throw runtimeError(INVALID_ARGUMENT, message2);
   }
   const next = overturn.run;
   const key = myRunKey(next);
@@ -7156,7 +7792,7 @@ function rpcAdminPing(ctx, logger, nk, payload) {
   const reply = callExpress(nk, logger, ctx.env, "/ping", {});
   return JSON.stringify({ ok: true, express: reply !== null && reply.status === 200 });
 }
-function isOnline2(nk, userId) {
+function isOnline3(nk, userId) {
   try {
     return nk.streamUserList({ mode: 0, subject: userId }).length > 0;
   } catch (e) {
@@ -7178,7 +7814,7 @@ function rpcAdminNotify(ctx, logger, nk, payload) {
     content,
     input.persistent === true
   );
-  return JSON.stringify({ online: isOnline2(nk, input.userId) });
+  return JSON.stringify({ online: isOnline3(nk, input.userId) });
 }
 function rpcAdminConfigSet(ctx, logger, nk, payload) {
   requireServer(ctx);
@@ -7212,12 +7848,15 @@ function rpcAdminBanApply(ctx, logger, nk, payload) {
   requireServer(ctx);
   const input = parsePayload(payload);
   const userId = requireUserId2(nk, input);
-  if (!isBanType(input.type)) throw runtimeError(INVALID_ARGUMENT, "type must be 'chat', 'queue' or 'account'");
+  if (!isBanType(input.type)) throw runtimeError(INVALID_ARGUMENT, "type must be 'chat', 'queue', 'account' or 'username'");
   if (typeof input.banId !== "string" || !input.banId) throw runtimeError(INVALID_ARGUMENT, "banId is required");
   const expiresAt = parseExpiresAt(input.expiresAt);
   if (expiresAt === void 0) throw runtimeError(INVALID_ARGUMENT, "expiresAt must be a time or null");
   const reason = typeof input.reason === "string" ? input.reason : "";
-  const bans = applyBan(nk, logger, userId, input.type, { banId: input.banId, expiresAt, reason });
+  const ban = { banId: input.banId, expiresAt, reason };
+  if (typeof input.durationMs === "number" && Number.isFinite(input.durationMs) && input.durationMs > 0)
+    ban.durationMs = input.durationMs;
+  const bans = applyBan(nk, logger, userId, input.type, ban);
   if (bans.account && banNetworks(nk, settingsOf(ctx), userId, bans.account, Date.now()))
     logger.info("Network ban %s from %s", bans.account.banId, userId);
   return JSON.stringify({ bans });
@@ -7269,9 +7908,9 @@ function rpcAdminLobbyGet(ctx, logger, nk, payload) {
   requireServer(ctx);
   const lobby = lobbyByCode(nk, parsePayload(payload).code);
   const signal2 = { type: "admin_view" };
-  const view = nk.matchSignal(lobby.matchId, JSON.stringify(signal2));
-  if (!view) throw runtimeError(NOT_FOUND, "No such lobby");
-  return JSON.stringify({ lobby: __spreadProps(__spreadValues({}, JSON.parse(view)), { matchId: lobby.matchId }) });
+  const view2 = nk.matchSignal(lobby.matchId, JSON.stringify(signal2));
+  if (!view2) throw runtimeError(NOT_FOUND, "No such lobby");
+  return JSON.stringify({ lobby: __spreadProps(__spreadValues({}, JSON.parse(view2)), { matchId: lobby.matchId }) });
 }
 function rpcAdminLobbyKick(ctx, logger, nk, payload) {
   requireServer(ctx);
@@ -7301,7 +7940,7 @@ function rpcAdminPlayerGet(ctx, logger, nk, payload) {
   const profile = profileFor(nk, userId);
   const online = nk.streamUserList({ mode: 0, subject: userId }, true, true).length;
   return JSON.stringify(__spreadValues({
-    player: playerView(userId, profile),
+    player: playerView(nk, userId, profile),
     bans: readBans(nk, userId),
     lobby: currentLobby(nk, userId),
     online
@@ -7330,161 +7969,18 @@ function rpcAdminMirrorAck(ctx, logger, nk, payload) {
   return JSON.stringify({ acked: keys.length });
 }
 
-// src/rating/elo.ts
-var INITIAL_HIDDEN_RATING = 600;
-var PLACEMENT_GAMES = 5;
-var K_ESTABLISHED = 40;
-var RATING_FLOOR = 100;
-var SOFT_RESET_ANCHOR = 1200;
-var ELO_SCALE = 1e3;
-function clamp(value, min, max) {
-  return Math.min(max, Math.max(min, value));
-}
-function effectiveK(gamesPlayed, performance) {
-  if (gamesPlayed >= PLACEMENT_GAMES) return K_ESTABLISHED;
-  const baseK = 200 - gamesPlayed * 40;
-  const placementK = baseK * (1 + clamp(performance, 0, 1));
-  return K_ESTABLISHED + (placementK - K_ESTABLISHED) / 2;
-}
-function expectedScore(ratingA, ratingB) {
-  return 1 / (1 + __pow(10, (ratingB - ratingA) / ELO_SCALE));
-}
-function compute1v1(a, b, outcome) {
-  const ea = expectedScore(a.rating, b.rating);
-  const eb = 1 - ea;
-  let sa;
-  let sb;
-  if (outcome === "a_wins") {
-    sa = 1;
-    sb = 0;
-  } else if (outcome === "b_wins") {
-    sa = 0;
-    sb = 1;
-  } else {
-    sa = 0.5;
-    sb = 0.5;
-  }
-  const ka = effectiveK(a.gamesPlayed, a.performance);
-  const kb = effectiveK(b.gamesPlayed, b.performance);
-  return {
-    deltaA: Math.round(ka * (sa - ea)),
-    deltaB: Math.round(kb * (sb - eb))
-  };
-}
-function computeFFA(players) {
-  const n = players.length;
-  if (n < 2) return new Map(players.map((p) => [p.playerId, 0]));
-  const kDivisor = n - 1;
-  const deltas = /* @__PURE__ */ new Map();
-  for (const p of players) {
-    const kp = effectiveK(p.gamesPlayed, p.performance) / kDivisor;
-    let sum = 0;
-    for (const q of players) {
-      if (q.playerId === p.playerId) continue;
-      const score = p.place < q.place ? 1 : p.place > q.place ? 0 : 0.5;
-      const ep = expectedScore(p.rating, q.rating);
-      sum += kp * (score - ep);
-    }
-    deltas.set(p.playerId, Math.round(sum));
-  }
-  return deltas;
-}
-function computeTeam(teams, winnerTeamIndex) {
-  const deltas = /* @__PURE__ */ new Map();
-  if (teams.length !== 2) {
-    for (const team of teams) {
-      for (const p of team) deltas.set(p.playerId, 0);
-    }
-    return deltas;
-  }
-  const avgRating = (team) => team.reduce((sum, p) => sum + p.rating, 0) / team.length;
-  const avgPerformance = (team) => team.reduce((sum, p) => sum + p.performance, 0) / team.length;
-  const avgGamesPlayed = (team) => team.reduce((sum, p) => sum + p.gamesPlayed, 0) / team.length;
-  const loserTeamIndex = winnerTeamIndex === 0 ? 1 : 0;
-  const winner = teams[winnerTeamIndex];
-  const loser = teams[loserTeamIndex];
-  const winnerAvg = {
-    rating: avgRating(winner),
-    gamesPlayed: avgGamesPlayed(winner),
-    performance: avgPerformance(winner)
-  };
-  const loserAvg = {
-    rating: avgRating(loser),
-    gamesPlayed: avgGamesPlayed(loser),
-    performance: avgPerformance(loser)
-  };
-  const { deltaA, deltaB } = compute1v1(winnerAvg, loserAvg, "a_wins");
-  for (const p of winner) deltas.set(p.playerId, deltaA);
-  for (const p of loser) deltas.set(p.playerId, deltaB);
-  return deltas;
-}
-function applySoftReset(rating) {
-  const pulled = Math.round(INITIAL_HIDDEN_RATING + (rating - INITIAL_HIDDEN_RATING) / 2);
-  return Math.min(pulled, SOFT_RESET_ANCHOR);
-}
-function detectRatingMode(placements) {
-  if (placements.some((p) => p.teamId)) return "team";
-  if (placements.length === 2) return "solo";
-  return "ffa";
-}
-function computeRatingDeltas(mode, placements, ratings) {
-  var _a, _b;
-  if (mode === "solo") {
-    const [a, b] = placements;
-    const ra = ratings.get(a.playerId);
-    const rb = ratings.get(b.playerId);
-    const outcome = a.place < b.place ? "a_wins" : b.place < a.place ? "b_wins" : "draw";
-    const { deltaA, deltaB } = compute1v1(
-      { rating: ra.rating, gamesPlayed: ra.gamesPlayed, performance: (_a = a.performance) != null ? _a : 0 },
-      { rating: rb.rating, gamesPlayed: rb.gamesPlayed, performance: (_b = b.performance) != null ? _b : 0 },
-      outcome
-    );
-    return /* @__PURE__ */ new Map([
-      [a.playerId, deltaA],
-      [b.playerId, deltaB]
-    ]);
-  }
-  if (mode === "ffa") {
-    return computeFFA(
-      placements.map((p) => {
-        var _a2;
-        const r = ratings.get(p.playerId);
-        return {
-          playerId: p.playerId,
-          rating: r.rating,
-          gamesPlayed: r.gamesPlayed,
-          performance: (_a2 = p.performance) != null ? _a2 : 0,
-          place: p.place
-        };
-      })
-    );
-  }
-  const teamMap = /* @__PURE__ */ new Map();
-  for (const p of placements) {
-    const tid = p.teamId;
-    if (!teamMap.has(tid)) teamMap.set(tid, []);
-    teamMap.get(tid).push(p);
-  }
-  const teamEntries = Array.from(teamMap.entries());
-  const winnerTeamPlace = Math.min(
-    ...teamEntries.map(([, members]) => Math.min(...members.map((m) => m.place)))
-  );
-  const winnerTeamIdx = teamEntries.findIndex(
-    ([, members]) => Math.min(...members.map((m) => m.place)) === winnerTeamPlace
-  );
-  const teams = teamEntries.map(
-    ([, members]) => members.map((m) => {
-      var _a2;
-      const r = ratings.get(m.playerId);
-      return {
-        playerId: m.playerId,
-        rating: r.rating,
-        gamesPlayed: r.gamesPlayed,
-        performance: (_a2 = m.performance) != null ? _a2 : 0
-      };
-    })
-  );
-  return computeTeam(teams, winnerTeamIdx);
+// src/announcement.ts
+var ANNOUNCEMENT_MAX_LENGTH = 300;
+function rpcAdminAnnounce(ctx, logger, nk, payload) {
+  requireServer(ctx);
+  const input = parsePayload(payload);
+  const text = typeof input.text === "string" ? input.text.trim() : "";
+  if (!text) throw runtimeError(INVALID_ARGUMENT, "text is required");
+  if (text.length > ANNOUNCEMENT_MAX_LENGTH)
+    throw runtimeError(INVALID_ARGUMENT, `text is over ${ANNOUNCEMENT_MAX_LENGTH} characters`);
+  nk.notificationSendAll("announcement", { text }, NotifyCode.ANNOUNCEMENT, false);
+  logger.info("Announcement sent (%d characters)", text.length);
+  return JSON.stringify({ ok: true });
 }
 
 // src/rating/metrics.ts
@@ -7739,13 +8235,13 @@ function rpcLegacyRatingsImport(ctx, logger, nk, payload) {
     throw runtimeError(INVALID_ARGUMENT, `Send 1 to ${IMPORT_BATCH_LIMIT} players per call`);
   const valid = [];
   let skipped = 0;
-  for (const hash of hashes) {
-    const boards = players[hash].boards;
-    if (!HASH_PATTERN.test(hash) || !Array.isArray(boards) || !boards.every(isLegacyBoard)) {
+  for (const hash2 of hashes) {
+    const boards = players[hash2].boards;
+    if (!HASH_PATTERN.test(hash2) || !Array.isArray(boards) || !boards.every(isLegacyBoard)) {
       skipped++;
       continue;
     }
-    valid.push({ hash, boards: boards.map(bareBoard) });
+    valid.push({ hash: hash2, boards: boards.map(bareBoard) });
   }
   const claimed = new Set(
     nk.storageRead(valid.map((p) => ({ collection: LEGACY_RATINGS_COLLECTION, key: p.hash, userId: SYSTEM_USER_ID }))).filter((o) => o.value.claimedBy).map((o) => o.key)
@@ -7762,8 +8258,8 @@ function rpcLegacyRatingsImport(ctx, logger, nk, payload) {
   logger.info("Legacy ratings import: %d written, %d already claimed, %d skipped", writes.length, claimed.size, skipped);
   return JSON.stringify({ imported: writes.length, alreadyClaimed: claimed.size, skipped });
 }
-function claimLegacyRatings(nk, logger, userId, username, hash, now) {
-  const [parked] = nk.storageRead([{ collection: LEGACY_RATINGS_COLLECTION, key: hash, userId: SYSTEM_USER_ID }]);
+function claimLegacyRatings(nk, logger, userId, username, hash2, now) {
+  const [parked] = nk.storageRead([{ collection: LEGACY_RATINGS_COLLECTION, key: hash2, userId: SYSTEM_USER_ID }]);
   const legacy = parked == null ? void 0 : parked.value;
   if (!parked || !legacy || legacy.claimedBy) return 0;
   const boards = legacy.boards.map(bareBoard);
@@ -7788,7 +8284,7 @@ function claimLegacyRatings(nk, logger, userId, username, hash, now) {
   }));
   writes.push({
     collection: LEGACY_RATINGS_COLLECTION,
-    key: hash,
+    key: hash2,
     userId: SYSTEM_USER_ID,
     value: __spreadProps(__spreadValues({}, legacy), { claimedBy: userId, claimedAt: now }),
     permissionRead: 0,
@@ -7816,10 +8312,10 @@ function claimLegacyRatings(nk, logger, userId, username, hash, now) {
 function claimLegacyRatingsAtLogin(ctx, logger, nk) {
   try {
     if (!ctx.userId) return;
-    const hash = steamIdHashOf(nk, ctx.userId);
-    if (!hash) return;
+    const hash2 = steamIdHashOf(nk, ctx.userId);
+    if (!hash2) return;
     const username = nk.accountGetId(ctx.userId).user.username;
-    claimLegacyRatings(nk, logger, ctx.userId, username, hash, Date.now());
+    claimLegacyRatings(nk, logger, ctx.userId, username, hash2, Date.now());
   } catch (e) {
     logger.error("Legacy rating claim failed: %v", e);
   }
@@ -7931,16 +8427,16 @@ function moveRawDeviceAccount(nk, logger, rawId, hashedId) {
   logger.info("Moved the Device login of %s to its hash", userId);
 }
 function refuseBannedNetwork(ctx, nk) {
-  const hash = clientNetworkHash(ctx, nk, settingsOf(ctx));
-  if (hash !== null && isNetworkBanned(nk, hash))
+  const hash2 = clientNetworkHash(ctx, nk, settingsOf(ctx));
+  if (hash2 !== null && isNetworkBanned(nk, hash2))
     throw runtimeError(PERMISSION_DENIED, NETWORK_BAN_MESSAGE);
 }
 function afterAuthenticateCustom(ctx, logger, nk, _session, _request) {
   claimLegacyRatingsAtLogin(ctx, logger, nk);
   try {
-    const hash = clientNetworkHash(ctx, nk, settingsOf(ctx));
-    if (hash !== null && ctx.userId)
-      recordNetworkLogin(nk, ctx.userId, hash, Date.now());
+    const hash2 = clientNetworkHash(ctx, nk, settingsOf(ctx));
+    if (hash2 !== null && ctx.userId)
+      recordNetworkLogin(nk, ctx.userId, hash2, Date.now());
   } catch (e) {
     logger.error("Recording the login network failed: %v", e);
   }
@@ -7949,6 +8445,71 @@ function beforeSessionRefresh(ctx, logger, nk, data) {
   refuseBannedNetwork(ctx, nk);
   return data;
 }
+
+// src/actions/run_save.ts
+var RUN_SAVE_PART_KEY = "mpapi_run_save_part";
+var MAX_RUN_SAVE_PART_BYTES = 12 * 1024;
+var MAX_RUN_SAVE_PARTS = 16;
+var MAX_ID_LENGTH = 64;
+var HASH_PATTERN2 = /^[0-9a-f]{64}$/i;
+function isPlainObject3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isCount2(value, max) {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max;
+}
+function isNonNegativeInt(value) {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+var runSavePart = {
+  key: RUN_SAVE_PART_KEY,
+  reduce(lobby, ctx, params) {
+    var _a, _b, _c;
+    if (!lobby.game.started) return { reject: "not_in_game" };
+    if (!isParticipant(lobby, ctx.from)) return { reject: "not_participant" };
+    if (!isPlainObject3(params) || typeof params.id !== "string" || params.id.length === 0 || params.id.length > MAX_ID_LENGTH || !isCount2(params.count, MAX_RUN_SAVE_PARTS) || !isNonNegativeInt(params.index) || params.index >= params.count || !isNonNegativeInt(params.pos) || typeof params.hash !== "string" || !HASH_PATTERN2.test(params.hash) || typeof params.data !== "string" || params.data.length > MAX_RUN_SAVE_PART_BYTES)
+      return { reject: "bad_params" };
+    if (typeof params.run === "string" && params.run !== lobby.game.started.runId)
+      return { game: lobby.game, params: null, to: "none" };
+    const game = lobby.game;
+    const held = (_a = game.runSavePending) == null ? void 0 : _a[ctx.from];
+    const same = held && held.id === params.id && held.count === params.count && held.pos === params.pos && held.hash === params.hash;
+    const pending = same ? __spreadProps(__spreadValues({}, held), { parts: __spreadValues({}, held.parts) }) : {
+      id: params.id,
+      count: params.count,
+      pos: params.pos,
+      hash: params.hash,
+      parts: {}
+    };
+    pending.parts[String(params.index)] = params.data;
+    const rest = __spreadValues({}, (_b = game.runSavePending) != null ? _b : {});
+    if (Object.keys(pending.parts).length < pending.count) {
+      return {
+        game: __spreadProps(__spreadValues({}, game), { runSavePending: __spreadProps(__spreadValues({}, rest), { [ctx.from]: pending }) }),
+        params: null,
+        to: "none"
+      };
+    }
+    delete rest[ctx.from];
+    let data = "";
+    for (let i = 0; i < pending.count; i++) data += pending.parts[String(i)];
+    const save = {
+      id: pending.id,
+      pos: pending.pos,
+      hash: pending.hash,
+      data,
+      at: ctx.now
+    };
+    return {
+      game: __spreadProps(__spreadValues({}, game), {
+        runSaves: __spreadProps(__spreadValues({}, (_c = game.runSaves) != null ? _c : {}), { [ctx.from]: save }),
+        runSavePending: rest
+      }),
+      params: null,
+      to: "none"
+    };
+  }
+};
 
 // src/actions/results.ts
 function parsePlacements(value, participants) {
@@ -8044,7 +8605,7 @@ function finishGame(lobby, now, override) {
   );
   const status = game.contest ? "contested" : override ? override.status : reconciled.status;
   const placements = status === "abandoned" ? [] : reconciled.placements;
-  const run = __spreadValues({
+  const run = __spreadValues(__spreadValues({
     runId: started.runId,
     code: lobby.code,
     modId: lobby.modId,
@@ -8061,7 +8622,7 @@ function finishGame(lobby, now, override) {
     rankedMode: lobby.rankedMode,
     gameMode: lobby.gameMode,
     lobbyType: lobby.rankedMode || lobby.allowedIds ? "public" : "private"
-  }, game.contest ? { contest: game.contest } : {});
+  }, game.contest ? { contest: game.contest } : {}), game.presence && game.presence.length > 0 ? { presence: game.presence } : {});
   const seated = {};
   for (const p of lobby.players) seated[p.id] = true;
   const lateResultTo = game.resultWasPending && status !== "abandoned" ? started.players.filter((p) => !seated[p.id]).map((p) => p.id) : [];
@@ -8101,13 +8662,13 @@ function settle(lobby, now) {
 // src/actions/registry.ts
 var MAX_OPTIONS_BYTES = 4 * 1024;
 var MIN_GAME_PLAYERS = 2;
-function isPlainObject3(value) {
+function isPlainObject4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 var ready = {
   key: "mpapi_ready",
   reduce(lobby, ctx, params) {
-    if (!isPlainObject3(params) || typeof params.ready !== "boolean")
+    if (!isPlainObject4(params) || typeof params.ready !== "boolean")
       return { reject: "bad_params" };
     if (lobby.game.started) return { reject: "in_game" };
     const readyMap = __spreadValues({}, lobby.game.ready);
@@ -8145,7 +8706,7 @@ function newGame(lobby, ctx, stake, options) {
 var startGame = {
   key: "mpapi_start_game",
   reduce(lobby, ctx, params) {
-    const p = isPlainObject3(params) ? params : {};
+    const p = isPlainObject4(params) ? params : {};
     if (p.stake !== void 0 && typeof p.stake !== "number")
       return { reject: "bad_params" };
     if (p.minPlayers !== void 0 && (typeof p.minPlayers !== "number" || p.minPlayers % 1 !== 0))
@@ -8179,7 +8740,7 @@ var startGame = {
       options
     );
     return {
-      game: __spreadProps(__spreadValues({}, emptyGame()), { started }),
+      game: __spreadProps(__spreadValues({}, emptyGame()), { started, presence: startingPresence(started) }),
       params: startedParams(started)
     };
   }
@@ -8196,7 +8757,7 @@ var restartGame = {
     });
     const started = newGame(finished.lobby, ctx, current.stake, current.options);
     return {
-      game: __spreadProps(__spreadValues({}, emptyGame()), { started, setup: setupForRestart(lobby.game) }),
+      game: __spreadProps(__spreadValues({}, emptyGame()), { started, setup: setupForRestart(lobby.game), presence: startingPresence(started) }),
       params: startedParams(started),
       out: finished.out
     };
@@ -8219,10 +8780,6 @@ var abandonGame = {
     };
   }
 };
-function isParticipant(lobby, userId) {
-  const started = lobby.game.started;
-  return !!started && started.players.some((p) => p.id === userId);
-}
 var reportResult = {
   key: "mpapi_report_result",
   reduce(lobby, ctx, params) {
@@ -8230,7 +8787,7 @@ var reportResult = {
     if (!started) return { reject: "not_in_game" };
     if (!isParticipant(lobby, ctx.from)) return { reject: "not_participant" };
     const placements = parsePlacements(
-      isPlainObject3(params) ? params.placements : null,
+      isPlainObject4(params) ? params.placements : null,
       started.players
     );
     if (!placements) return { reject: "bad_params" };
@@ -8251,7 +8808,7 @@ var setResultPending = {
     const started = lobby.game.started;
     if (!started) return { reject: "not_in_game" };
     if (!isParticipant(lobby, ctx.from)) return { reject: "not_participant" };
-    if (!isPlainObject3(params) || typeof params.pending !== "boolean")
+    if (!isPlainObject4(params) || typeof params.pending !== "boolean")
       return { reject: "bad_params" };
     const game = __spreadProps(__spreadValues({}, lobby.game), {
       resultPending: params.pending,
@@ -8268,7 +8825,7 @@ var contest = {
     if (!isParticipant(lobby, ctx.from)) return { reject: "not_participant" };
     if (!lobby.rankedMode && !lobby.gameMode) return { reject: "not_matchmade" };
     if (lobby.game.contest) return { reject: "already_contested" };
-    const input = isPlainObject3(params) ? params : {};
+    const input = isPlainObject4(params) ? params : {};
     const others = started.players.filter((p) => p.id !== ctx.from);
     let against;
     if (input.opponentId === void 0 || input.opponentId === null) {
@@ -8283,7 +8840,18 @@ var contest = {
     const contested = { by: ctx.from, against, at: ctx.now };
     return {
       game: __spreadProps(__spreadValues({}, lobby.game), { contest: contested }),
-      params: { playerId: ctx.from, against }
+      params: { playerId: ctx.from, against },
+      out: [
+        {
+          kind: "contest",
+          runId: started.runId,
+          code: lobby.code,
+          by: ctx.from,
+          against,
+          at: ctx.now,
+          lobbyKind: lobbyKindOf(lobby)
+        }
+      ]
     };
   }
 };
@@ -8291,7 +8859,8 @@ var MAX_LOG_EVENTS = 2e4;
 var MAX_LOG_BYTES = 1024 * 1024;
 var MAX_OPCODE_LENGTH = 64;
 function appendLogEvent(lobby, from, now, params) {
-  if (!isPlainObject3(params) || typeof params.t !== "number" || typeof params.opcode !== "string" || params.opcode.length === 0 || params.opcode.length > MAX_OPCODE_LENGTH)
+  var _a;
+  if (!isPlainObject4(params) || typeof params.t !== "number" || typeof params.opcode !== "string" || params.opcode.length === 0 || params.opcode.length > MAX_OPCODE_LENGTH)
     return { reject: "bad_params" };
   const started = lobby.game.started;
   if (!started) return { reject: "not_in_game" };
@@ -8302,23 +8871,41 @@ function appendLogEvent(lobby, from, now, params) {
   const size = line.length;
   const game = lobby.game;
   const log = game.logs[from] || { lines: [], bytes: 0, truncated: false };
+  const numbered = typeof params.seq === "number" && Number.isInteger(params.seq) && params.seq > 0;
+  const seq = numbered ? params.seq : 0;
+  const held = logHeldOf(log);
+  if (numbered && seq <= held) return { game, relayed: null };
+  if (numbered && seq > held + 1) {
+    const ahead = Math.max((_a = log.ahead) != null ? _a : 0, seq);
+    return {
+      game: __spreadProps(__spreadValues({}, game), { logs: __spreadProps(__spreadValues({}, game.logs), { [from]: __spreadProps(__spreadValues({}, log), { seq: held, ahead }) }) }),
+      relayed: null
+    };
+  }
+  const counted = numbered ? { seq } : {};
   if (log.truncated || log.lines.length >= MAX_LOG_EVENTS || log.bytes + size > MAX_LOG_BYTES) {
-    const truncated = __spreadProps(__spreadValues({}, log), { truncated: true });
+    const truncated = __spreadProps(__spreadValues(__spreadValues({}, log), counted), { truncated: true });
     return {
       game: __spreadProps(__spreadValues({}, game), { logs: __spreadProps(__spreadValues({}, game.logs), { [from]: truncated }) }),
       relayed: null
     };
   }
-  const grown = {
+  const grown = __spreadProps(__spreadValues(__spreadValues({}, log), counted), {
     lines: log.lines.concat([line]),
     bytes: log.bytes + size,
     truncated: false
-  };
+  });
   const stamped = started.raceStartedAt === void 0 ? __spreadProps(__spreadValues({}, started), { raceStartedAt: now }) : started;
   return {
     game: __spreadProps(__spreadValues({}, game), { started: stamped, logs: __spreadProps(__spreadValues({}, game.logs), { [from]: grown }) }),
     relayed: { playerId: from, t: params.t, opcode: params.opcode, args }
   };
+}
+function ackOf(game, from, events) {
+  const numbered = events.some((e) => isPlainObject4(e) && typeof e.seq === "number");
+  if (!numbered) return void 0;
+  const log = game.logs[from];
+  return { got: logHeldOf(log) };
 }
 var logEvent = {
   key: "mpapi_log_event",
@@ -8330,7 +8917,8 @@ var logEvent = {
     return {
       game: appended.game,
       params: appended.relayed,
-      to: appended.relayed ? "others" : "none"
+      to: appended.relayed ? "others" : "none",
+      ack: ackOf(appended.game, ctx.from, [params])
     };
   }
 };
@@ -8340,7 +8928,7 @@ var logEvents = {
   reduce(lobby, ctx, params) {
     if (!lobby.game.started) return { reject: "not_in_game" };
     if (!isParticipant(lobby, ctx.from)) return { reject: "not_participant" };
-    if (!isPlainObject3(params) || !Array.isArray(params.events) || params.events.length === 0 || params.events.length > MAX_LOG_BATCH)
+    if (!isPlainObject4(params) || !Array.isArray(params.events) || params.events.length === 0 || params.events.length > MAX_LOG_BATCH)
       return { reject: "bad_params" };
     let current = lobby;
     const relayed2 = [];
@@ -8350,13 +8938,15 @@ var logEvents = {
       current = __spreadProps(__spreadValues({}, current), { game: appended.game });
       if (appended.relayed) relayed2.push(appended.relayed);
     }
-    if (relayed2.length === 0) return { game: current.game, params: null, to: "none" };
+    const ack = ackOf(current.game, ctx.from, params.events);
+    if (relayed2.length === 0) return { game: current.game, params: null, to: "none", ack };
     const last = relayed2[relayed2.length - 1];
     return {
       game: current.game,
       params: __spreadProps(__spreadValues({}, last), { count: relayed2.length }),
       to: "others",
-      spectate: relayed2
+      spectate: relayed2,
+      ack
     };
   }
 };
@@ -8369,7 +8959,8 @@ var REGISTRY = {
   [setResultPending.key]: setResultPending,
   [contest.key]: contest,
   [logEvent.key]: logEvent,
-  [logEvents.key]: logEvents
+  [logEvents.key]: logEvents,
+  [runSavePart.key]: runSavePart
 };
 for (const setupAction of SETUP_ACTIONS) REGISTRY[setupAction.key] = setupAction;
 var LOG_EVENT_KEY = logEvent.key;
@@ -8420,8 +9011,8 @@ function answerGroupSignal(lobby, signal2, switches, now) {
     case "group_members":
       return unchanged(lobby, homeFactsOf(lobby));
     case "group_status": {
-      const view = viewOf(lobby);
-      return unchanged(lobby, view && view.partyId === signal2.partyId ? view : null);
+      const view2 = viewOf(lobby);
+      return unchanged(lobby, view2 && view2.partyId === signal2.partyId ? view2 : null);
     }
     case "group_open":
       return answered(
@@ -8502,6 +9093,384 @@ function senderRefusal(lobby, from, key, params) {
   if (rule === "self_or_host" && isHost) return null;
   const claimed = claimedPlayer(params);
   return claimed === from ? null : { kind: "not_self", key: ruled, from, hostId, claimed };
+}
+
+// src/lobby/draft_support.ts
+function seededRng(id) {
+  let rng = 1;
+  for (let i = 0; i < id.length; i++)
+    rng = (rng * 31 + id.charCodeAt(i)) % 2147483647;
+  return rng;
+}
+function nextRng(rng) {
+  return rng * 16807 % 2147483647;
+}
+function rejectStep(lobby, from, action2, reason) {
+  return {
+    lobby,
+    out: [
+      {
+        kind: "send",
+        op: ServerOp.ACTION_REJECTED,
+        to: [from],
+        payload: { action: action2, reason }
+      }
+    ]
+  };
+}
+function paramsObject(input) {
+  return input && typeof input === "object" && !Array.isArray(input) ? input : {};
+}
+
+// src/lobby/almanac.ts
+var ALMANAC_RULESET = "ruleset_mp_almanac";
+var ALMANAC_RANKED_MODE = "pvp_ranked_almanac";
+var DECK_ANTES = {
+  b_red: 2,
+  b_blue: 2,
+  b_yellow: 2,
+  b_green: 2,
+  b_black: 3,
+  b_magic: 2,
+  b_nebula: 2,
+  b_ghost: 3,
+  b_abandoned: 3,
+  b_checkered: 3,
+  b_zodiac: 2,
+  b_painted: 3,
+  b_anaglyph: 2,
+  b_erratic: 2,
+  b_mp_violet: 2,
+  b_mp_indigo: 5,
+  b_mp_orange: 2,
+  b_mp_oracle: 5,
+  b_mp_gradient: 5,
+  b_mp_heidelberg: 7,
+  b_mp_echodeck: 7
+};
+var MILESTONES2 = [2, 3, 5, 7];
+var DECK_PICK_MS = 6e4;
+function isAlmanac(lobby) {
+  return lobby.modId === PVP_MOD_ID && (lobby.rankedMode === ALMANAC_RANKED_MODE || !lobby.rankedMode && !lobby.gameMode && (lobby.metadata.ruleset === ALMANAC_RULESET || lobby.metadata.deck === "Almanac"));
+}
+function offerMessage(lobby, offer, player, now) {
+  return {
+    kind: "send",
+    op: ServerOp.ACTION,
+    to: [player],
+    payload: {
+      cid: "",
+      action: "pvp_almanac_offer",
+      from: lobby.hostId,
+      to: "*",
+      params: {
+        id: offer.id,
+        ante: offer.ante,
+        choices: offer.choices,
+        picked: offer.picks[player],
+        ms_left: offer.deadline === void 0 ? void 0 : Math.max(0, offer.deadline - now)
+      }
+    }
+  };
+}
+function almanacAction(lobby, from, key, input, now) {
+  var _a;
+  if (!["pvp_almanac_open", "pvp_almanac_pick", "pvp_almanac_offer"].includes(key))
+    return null;
+  const refuse3 = (reason) => rejectStep(lobby, from, key, reason);
+  if (key === "pvp_almanac_offer") return refuse3("server_only");
+  const started = lobby.game.started;
+  if (!isAlmanac(lobby) || !started || started.players.length !== 2 || !started.players.some((p) => p.id === from))
+    return refuse3("unavailable");
+  if (lobby.players.length > 2) return refuse3("too_many_players");
+  if (lobby.players.length !== 2) return refuse3("unavailable");
+  const params = paramsObject(input);
+  const ante = params.ante;
+  if (typeof ante !== "number" || !MILESTONES2.includes(ante))
+    return refuse3("bad_ante");
+  const players = started.players.map((p) => p.id).sort();
+  const current = ((_a = lobby.almanac) == null ? void 0 : _a.run) === started.runId ? lobby.almanac : {
+    run: started.runId,
+    players,
+    acquired: { [players[0]]: [], [players[1]]: [] },
+    offers: {}
+  };
+  const existing = current.offers[ante];
+  if (key === "pvp_almanac_open") {
+    if (existing) return { lobby, out: [offerMessage(lobby, existing, from, now)] };
+    const previous = MILESTONES2[MILESTONES2.indexOf(ante) - 1];
+    if (previous && !players.every((p) => {
+      var _a2;
+      return !!((_a2 = current.offers[previous]) == null ? void 0 : _a2.picks[p]);
+    }))
+      return refuse3("previous_pending");
+    const pool = Object.keys(DECK_ANTES).filter(
+      (deck) => DECK_ANTES[deck] <= ante && players.every((p) => !current.acquired[p].includes(deck))
+    ).sort();
+    const id = `${started.runId}:decks:${ante}`;
+    let rng = seededRng(id);
+    const choices = [];
+    while (choices.length < 3 && pool.length > 0) {
+      rng = nextRng(rng);
+      choices.push(pool.splice(rng % pool.length, 1)[0]);
+    }
+    const offer2 = {
+      id,
+      ante,
+      choices,
+      picks: {},
+      deadline: now + DECK_PICK_MS
+    };
+    const next2 = __spreadProps(__spreadValues({}, lobby), {
+      almanac: __spreadProps(__spreadValues({}, current), { offers: __spreadProps(__spreadValues({}, current.offers), { [ante]: offer2 }) })
+    });
+    return { lobby: next2, out: [offerMessage(next2, offer2, from, now)] };
+  }
+  if (!existing || params.id !== existing.id) return refuse3("stale_offer");
+  if (existing.deadline !== void 0 && now >= existing.deadline)
+    return almanacTick(lobby, now);
+  if (existing.picks[from]) return { lobby, out: [offerMessage(lobby, existing, from, now)] };
+  if (typeof params.deck !== "string" || !existing.choices.includes(params.deck))
+    return refuse3("not_offered");
+  const offer = __spreadProps(__spreadValues({}, existing), {
+    picks: __spreadProps(__spreadValues({}, existing.picks), { [from]: params.deck })
+  });
+  const state = __spreadProps(__spreadValues({}, current), {
+    offers: __spreadProps(__spreadValues({}, current.offers), { [ante]: offer }),
+    acquired: __spreadProps(__spreadValues({}, current.acquired), {
+      [from]: [...current.acquired[from], params.deck]
+    })
+  });
+  const next = __spreadProps(__spreadValues({}, lobby), { almanac: state });
+  return { lobby: next, out: [offerMessage(next, offer, from, now)] };
+}
+function almanacTick(lobby, now) {
+  const current = lobby.almanac;
+  const started = lobby.game.started;
+  if (!current || lobby.closed || !started || current.run !== started.runId || current.players.some((id) => !lobby.players.some((p) => p.id === id)))
+    return { lobby, out: [] };
+  const offers = __spreadValues({}, current.offers);
+  const acquired = __spreadValues({}, current.acquired);
+  const expired = [];
+  for (const key of Object.keys(offers)) {
+    const offer = offers[key];
+    if (offer.deadline === void 0 || now < offer.deadline || current.players.every((id) => !!offer.picks[id]))
+      continue;
+    const picks = __spreadValues({}, offer.picks);
+    for (const id of current.players) {
+      if (picks[id] || offer.choices.length === 0) continue;
+      const rolled = offer.choices[nextRng(seededRng(`${offer.id}:${id}`)) % offer.choices.length];
+      picks[id] = rolled;
+      acquired[id] = [...acquired[id], rolled];
+    }
+    offers[key] = __spreadProps(__spreadValues({}, offer), { picks });
+    expired.push(offers[key]);
+  }
+  if (expired.length === 0) return { lobby, out: [] };
+  const next = __spreadProps(__spreadValues({}, lobby), { almanac: __spreadProps(__spreadValues({}, current), { offers, acquired }) });
+  return {
+    lobby: next,
+    out: expired.flatMap(
+      (offer) => current.players.map((id) => offerMessage(next, offer, id, now))
+    )
+  };
+}
+
+// src/lobby/shared_rules.ts
+var RULE_ANTES = {
+  manacle: 3,
+  psychic: 3,
+  house: 3,
+  club: 3,
+  goad: 3,
+  window: 3,
+  head: 3,
+  glass_cannon: 3,
+  tooth: 3,
+  arm: 3,
+  leaf: 4,
+  hook: 5,
+  plant: 5,
+  water: 5
+};
+function message(lobby, key, params, to) {
+  return {
+    kind: "send",
+    op: ServerOp.ACTION,
+    to,
+    // These are host-referee protocol messages generated by the server.
+    // Client attempts to emit offers are rejected by sharedRulesAction.
+    payload: { cid: "", action: key, from: lobby.hostId, to: "*", params }
+  };
+}
+function roll(state, count2) {
+  state.rng = nextRng(state.rng);
+  return state.rng % count2;
+}
+function eligible(ante) {
+  return Object.keys(RULE_ANTES).filter((key) => RULE_ANTES[key] <= ante).sort();
+}
+function view(lobby, state, id, now) {
+  if (state.rules) {
+    return message(
+      lobby,
+      "pvp_start_blind",
+      {
+        first_player: state.firstPlayer,
+        round_id: state.roundId,
+        starting_hands: state.startingHands,
+        shared_rules: { id: state.id, ante: state.ante, rules: state.rules }
+      },
+      [id]
+    );
+  }
+  return message(
+    lobby,
+    "pvp_rules_offer",
+    {
+      id: state.id,
+      ante: state.ante,
+      choices: state.offers[id],
+      locked: !!state.picks[id],
+      ms_left: Math.max(0, state.deadline - now)
+    },
+    [id]
+  );
+}
+function resolve(state) {
+  for (const id of state.players) {
+    if (!state.picks[id]) {
+      const offer = state.offers[id];
+      state.picks[id] = offer[roll(state, offer.length)];
+    }
+  }
+  const first = state.picks[state.players[0]];
+  let second = state.picks[state.players[1]];
+  if (first === second) {
+    const pool = eligible(state.ante).filter((key) => key !== first);
+    second = pool[roll(state, pool.length)];
+  }
+  state.rules = [first, second];
+}
+function sharedRulesTick(lobby, now) {
+  var _a;
+  const current = lobby.sharedRules;
+  if (!current || current.rules || lobby.closed || current.players.some(
+    (id) => !lobby.players.some((player) => player.id === id)
+  ) || current.run !== ((_a = lobby.game.started) == null ? void 0 : _a.runId) || now < current.deadline)
+    return { lobby, out: [] };
+  const state = __spreadProps(__spreadValues({}, current), { picks: __spreadValues({}, current.picks) });
+  resolve(state);
+  const next = __spreadProps(__spreadValues({}, lobby), { sharedRules: state });
+  return {
+    lobby: next,
+    out: state.players.map((id) => view(next, state, id, now))
+  };
+}
+function sharedRulesEnabled(lobby) {
+  return lobby.modId === PVP_MOD_ID && (isAlmanac(lobby) || !lobby.rankedMode && !lobby.gameMode && lobby.metadata.shared_pvp_rules === true);
+}
+function startBlindRefusal(lobby, key, params) {
+  var _a;
+  if (key !== "pvp_start_blind" || !sharedRulesEnabled(lobby)) return null;
+  if ("shared_rules" in paramsObject(params)) return "rules_required";
+  const started = lobby.game.started;
+  if (started && ((_a = lobby.sharedRules) == null ? void 0 : _a.run) === started.runId)
+    return "rules_required";
+  return null;
+}
+function sharedRulesAction(lobby, from, key, input, now) {
+  var _a, _b;
+  if (![
+    "pvp_rules_open",
+    "pvp_rules_pick",
+    "pvp_rules_sync",
+    "pvp_rules_offer"
+  ].includes(key))
+    return null;
+  const refuse3 = (reason) => rejectStep(lobby, from, key, reason);
+  if (key === "pvp_rules_offer") return refuse3("server_only");
+  const started = lobby.game.started;
+  if (!started || !sharedRulesEnabled(lobby) || started.players.length !== 2 || !started.players.some((player) => player.id === from))
+    return refuse3("unavailable");
+  if (lobby.players.length > 2) return refuse3("too_many_players");
+  if (lobby.players.length !== 2) return refuse3("unavailable");
+  const params = paramsObject(input);
+  const current = ((_a = lobby.sharedRules) == null ? void 0 : _a.run) === started.runId ? lobby.sharedRules : void 0;
+  if (key === "pvp_rules_open") {
+    if (from !== lobby.hostId) return refuse3("not_host");
+    const ante = params.ante;
+    if (typeof ante !== "number" || !Number.isInteger(ante) || ante < 3 || typeof params.first_player !== "string" || !started.players.some((player) => player.id === params.first_player))
+      return refuse3("bad_params");
+    const roundId = typeof params.round_id === "string" && params.round_id.length > 0 ? params.round_id : void 0;
+    if (isAlmanac(lobby) && !roundId) return refuse3("bad_round");
+    const id = `${started.runId}:${roundId || ante}`;
+    if (current && (ante < current.ante || ((_b = current.retiredIds) == null ? void 0 : _b.includes(id))))
+      return refuse3("stale_encounter");
+    if (current && id === current.id) {
+      return {
+        lobby,
+        out: current.players.map((id2) => view(lobby, current, id2, now))
+      };
+    }
+    if (current && ante === current.ante && !roundId)
+      return refuse3("stale_encounter");
+    if (current && !current.rules) return refuse3("draft_in_progress");
+    const players = started.players.map((player) => player.id).sort();
+    const rng = seededRng(id);
+    const startingHands = {};
+    if (params.starting_hands && typeof params.starting_hands === "object") {
+      for (const player of players) {
+        const hands = params.starting_hands[player];
+        if (typeof hands === "number" && Number.isFinite(hands))
+          startingHands[player] = hands;
+      }
+    }
+    const state2 = {
+      run: started.runId,
+      id,
+      ante,
+      firstPlayer: params.first_player,
+      roundId,
+      retiredIds: current ? [...current.retiredIds || [], current.id] : [],
+      startingHands,
+      players,
+      offers: {},
+      picks: {},
+      rng: Math.max(1, rng),
+      deadline: now + 1e4
+    };
+    for (const player of players) {
+      const pool = eligible(ante);
+      state2.offers[player] = [];
+      for (let i = 0; i < 4; i++)
+        state2.offers[player].push(pool.splice(roll(state2, pool.length), 1)[0]);
+    }
+    const next2 = __spreadProps(__spreadValues({}, lobby), { sharedRules: state2 });
+    return {
+      lobby: next2,
+      out: players.map((player) => view(next2, state2, player, now))
+    };
+  }
+  if (!current)
+    return key === "pvp_rules_sync" ? { lobby, out: [] } : refuse3("no_draft");
+  if (key === "pvp_rules_sync") {
+    const ticked = sharedRulesTick(lobby, now);
+    if (ticked.out.length) return ticked;
+    return { lobby, out: [view(lobby, current, from, now)] };
+  }
+  if (params.id !== current.id) return refuse3("stale_encounter");
+  if (now >= current.deadline) return sharedRulesTick(lobby, now);
+  if (current.rules || current.picks[from]) return refuse3("already_locked");
+  if (typeof params.rule !== "string" || !current.offers[from].includes(params.rule))
+    return refuse3("not_offered");
+  const state = __spreadProps(__spreadValues({}, current), { picks: __spreadProps(__spreadValues({}, current.picks), { [from]: params.rule }) });
+  if (state.players.every((id) => !!state.picks[id])) resolve(state);
+  const next = __spreadProps(__spreadValues({}, lobby), { sharedRules: state });
+  return {
+    lobby: next,
+    out: state.rules ? state.players.map((id) => view(next, state, id, now)) : [view(next, state, from, now)]
+  };
 }
 
 // src/lobby/relay.ts
@@ -8589,6 +9558,18 @@ function relayAction(lobby, senderId, data, ctx) {
     return refuse3("too_large");
   const budgeted = spend(lobby, senderId, key, ctx.now, spendCost(key, params));
   if (!budgeted) return refuse3("rate_limited");
+  const almanac = almanacAction(budgeted, senderId, key, params, ctx.now);
+  if (almanac) return almanac;
+  const sharedRules = sharedRulesAction(
+    budgeted,
+    senderId,
+    key,
+    params,
+    ctx.now
+  );
+  if (sharedRules) return sharedRules;
+  const rulesRequired = startBlindRefusal(budgeted, key, params);
+  if (rulesRequired) return refuse3(rulesRequired);
   const authoritative = authoritativeAction(key);
   if (to === SERVER_TARGET) {
     if (!authoritative) return refuse3("not_authoritative");
@@ -8620,7 +9601,7 @@ function relayAction(lobby, senderId, data, ctx) {
       out.push({
         kind: "send",
         op: ServerOp.ACTION,
-        payload: { cid, action: key, from: SERVER_TARGET, to: BROADCAST_TARGET, params: { ack: true } },
+        payload: { cid, action: key, from: SERVER_TARGET, to: BROADCAST_TARGET, params: __spreadValues({ ack: true }, result.ack) },
         to: [senderId]
       });
     if (result.out) out.push(...result.out);
@@ -8703,24 +9684,6 @@ function chatPost(lobby, userId, text, now) {
     ]
   };
 }
-var ORGANISER_SENDER = "tournament_organiser";
-function organiserPost(lobby, name, text, now) {
-  if (lobby.closed) return { lobby, out: [] };
-  const displayName = "[Organiser] " + name;
-  const line = { senderId: ORGANISER_SENDER, text, displayName, at: now };
-  const chat = (lobby.chat || []).concat([line]).slice(-CHAT_TAIL);
-  return {
-    lobby: __spreadProps(__spreadValues({}, lobby), { chat }),
-    out: [
-      {
-        kind: "send",
-        op: ServerOp.CHAT,
-        payload: { senderId: ORGANISER_SENDER, displayName, message: text },
-        to: lobby.players.map((p) => p.id)
-      }
-    ]
-  };
-}
 function reportEvidence(lobby, reporterId, reportedId) {
   if (!findPlayer(lobby, reporterId) || lobby.closed) return { ok: false, reason: "not_in_lobby" };
   if (reporterId === reportedId) return { ok: false, reason: "self" };
@@ -8754,20 +9717,43 @@ function lateResultContent(run, playerId) {
     rating: run.ratings && run.ratings[playerId] || null
   };
 }
+function tellResult(nk, userId, kind, code, subject, content) {
+  sendNotification(nk, userId, kind, content);
+  notify(nk, userId, code, subject, __spreadValues({}, content), false);
+}
 function sendLateResults(nk, run, playerIds) {
   for (const playerId of playerIds) {
-    notify(nk, playerId, NotifyCode.RESULT_LATE, "result_late", __spreadValues({}, lateResultContent(run, playerId)), false);
+    const content = lateResultContent(run, playerId);
+    tellResult(
+      nk,
+      playerId,
+      NotificationKind.RESULT_LATE,
+      NotifyCode.RESULT_LATE,
+      "result_late",
+      content
+    );
   }
 }
 function rankedResultContent(run, playerId) {
   const first = run.placements.filter((p) => p.place === 1);
-  return __spreadProps(__spreadValues({}, lateResultContent(run, playerId)), { tied: first.length > 1, players: run.players.length });
+  return __spreadProps(__spreadValues({}, lateResultContent(run, playerId)), {
+    tied: first.length > 1,
+    players: run.players.length
+  });
 }
 function sendRankedResults(nk, run) {
   if (!run.rankedMode) return;
   for (const player of run.players) {
     if (!run.ratings || !run.ratings[player.id]) continue;
-    notify(nk, player.id, NotifyCode.RESULT_RANKED, "result_ranked", __spreadValues({}, rankedResultContent(run, player.id)), false);
+    const content = rankedResultContent(run, player.id);
+    tellResult(
+      nk,
+      player.id,
+      NotificationKind.RESULT_RANKED,
+      NotifyCode.RESULT_RANKED,
+      "result_ranked",
+      content
+    );
   }
 }
 
@@ -8791,3004 +9777,12 @@ function messageOf(refusal) {
   }
 }
 function rejoinRejectMessage(refusal) {
-  const view = {
+  const view2 = {
     reason: refusal.reason,
     mods: refusal.reason === "mods_not_allowed" ? refusal.mods : [],
     message: messageOf(refusal)
   };
-  return REJOIN_REFUSED_PREFIX + JSON.stringify(view);
-}
-
-// src/tournament/engine/resolve.ts
-function drawsCount(stage) {
-  return stage === "RR" || stage === "SW";
-}
-function winsNeeded(bestOf) {
-  return Math.floor(bestOf / 2) + 1;
-}
-function gameWins(games) {
-  const wins = [0, 0];
-  for (const g of games) if (g !== "draw") wins[g]++;
-  return wins;
-}
-function seriesResult(games, bestOf, stage) {
-  const wins = gameWins(games);
-  const need = winsNeeded(bestOf);
-  if (wins[0] >= need) return 0;
-  if (wins[1] >= need) return 1;
-  if (drawsCount(stage) && games.length >= bestOf) {
-    if (wins[0] > wins[1]) return 0;
-    if (wins[1] > wins[0]) return 1;
-    return "draw";
-  }
-  return null;
-}
-function outcomeFor(players, result, reason) {
-  if (result === "draw") return { winner: null, loser: null, winnerSide: null, draw: true, reason };
-  if (result === "none") return { winner: null, loser: null, winnerSide: null, draw: false, reason };
-  return { winner: players[result], loser: players[result === 0 ? 1 : 0], winnerSide: result, draw: false, reason };
-}
-function samePair(a, b) {
-  return a !== void 0 && a[0] === b[0] && a[1] === b[1];
-}
-function decisionResult(decision) {
-  if (decision.kind === "forfeit") return decision.winner;
-  if (decision.kind === "double_forfeit") return "none";
-  return decision.outcome;
-}
-function slotPlayer(source, seeds, byId) {
-  switch (source.kind) {
-    case "seed":
-      return source.seed >= 1 && source.seed <= seeds.length ? seeds[source.seed - 1] : null;
-    case "entrant":
-      return source.id;
-    case "bye":
-      return null;
-    case "winner":
-    case "loser": {
-      const from = byId[source.matchId];
-      if (!from || !from.outcome) return void 0;
-      if (from.outcome.draw) return null;
-      return source.kind === "winner" ? from.outcome.winner : from.outcome.loser;
-    }
-  }
-}
-function resolveMatch(def, bracket, dropped, byId) {
-  const base = { def, players: [void 0, void 0], status: "waiting", wins: [0, 0], outcome: null, stale: false };
-  if (def.onlyIf) {
-    const gate = byId[def.onlyIf.matchId];
-    if (!gate || !gate.outcome) return base;
-    if (gate.outcome.winnerSide !== def.onlyIf.winner) return __spreadProps(__spreadValues({}, base), { status: "void" });
-    if (gate.outcome.reason === "dropped") return __spreadProps(__spreadValues({}, base), { status: "void" });
-  }
-  const players = [slotPlayer(def.slots[0], bracket.seeds, byId), slotPlayer(def.slots[1], bracket.seeds, byId)];
-  base.players = players;
-  const recorded = def.games.length > 0 || def.decision !== void 0;
-  const current = samePair(def.playedBy, players);
-  const stale = recorded && !current;
-  base.stale = stale;
-  if (players[0] === void 0 || players[1] === void 0) return base;
-  const known = [players[0], players[1]];
-  if (known[0] === null || known[1] === null) {
-    const result = known[0] !== null ? 0 : known[1] !== null ? 1 : "none";
-    return __spreadProps(__spreadValues({}, base), { status: "done", outcome: outcomeFor(known, result, "bye") });
-  }
-  const games = current ? def.games : [];
-  const wins = gameWins(games);
-  base.wins = wins;
-  if (current && def.decision) {
-    const reason = def.decision.kind === "override" ? "override" : def.decision.kind;
-    return __spreadProps(__spreadValues({}, base), { status: "done", outcome: outcomeFor(known, decisionResult(def.decision), reason) });
-  }
-  const series = seriesResult(games, def.bestOf, def.stage);
-  if (series !== null) return __spreadProps(__spreadValues({}, base), { status: "done", outcome: outcomeFor(known, series, "played") });
-  const gone = [dropped.has(known[0]), dropped.has(known[1])];
-  if (gone[0] || gone[1]) {
-    const result = gone[0] && gone[1] ? "none" : gone[0] ? 1 : 0;
-    return __spreadProps(__spreadValues({}, base), { status: "done", outcome: outcomeFor(known, result, "dropped") });
-  }
-  return __spreadProps(__spreadValues({}, base), { status: games.length > 0 ? "in_progress" : "ready" });
-}
-function resolveBracket(bracket, dropped = []) {
-  const droppedSet = new Set(dropped);
-  const byId = {};
-  const matches = [];
-  for (const def of bracket.matches) {
-    const resolved = resolveMatch(def, bracket, droppedSet, byId);
-    byId[def.id] = resolved;
-    matches.push(resolved);
-  }
-  return { matches, byId };
-}
-
-// src/tournament/engine/elimination.ts
-function bracketSize(entrants) {
-  let size = 2;
-  while (size < entrants) size *= 2;
-  return size;
-}
-function seedOrder(size) {
-  let order = [1];
-  for (let length = 1; length < size; length *= 2) {
-    const next = [];
-    const sum = length * 2 + 1;
-    for (const seed of order) next.push(seed, sum - seed);
-    order = next;
-  }
-  return order;
-}
-function matchDef(id, stage, round, order, slots, bestOf) {
-  return { id, stage, round, order, slots, bestOf, games: [] };
-}
-function winnersId(round, order) {
-  return `W${round}-${order}`;
-}
-function losersId(round, order) {
-  return `L${round}-${order}`;
-}
-function winnersBracket(entrants, bestOf) {
-  const size = bracketSize(entrants);
-  const order = seedOrder(size);
-  const matches = [];
-  let rounds = 0;
-  for (let n = size; n > 1; n /= 2) rounds++;
-  for (let i = 0; i < size / 2; i++) {
-    matches.push(matchDef(winnersId(1, i + 1), "W", 1, i + 1, [{ kind: "seed", seed: order[2 * i] }, { kind: "seed", seed: order[2 * i + 1] }], bestOf));
-  }
-  for (let round = 2; round <= rounds; round++) {
-    const count2 = size / __pow(2, round);
-    for (let i = 1; i <= count2; i++) {
-      matches.push(
-        matchDef(
-          winnersId(round, i),
-          "W",
-          round,
-          i,
-          [
-            { kind: "winner", matchId: winnersId(round - 1, 2 * i - 1) },
-            { kind: "winner", matchId: winnersId(round - 1, 2 * i) }
-          ],
-          bestOf
-        )
-      );
-    }
-  }
-  return { matches, rounds, size };
-}
-function singleElimination(entrants, bestOf = 1) {
-  return winnersBracket(entrants, bestOf).matches;
-}
-function dropIn(winnersRound, position, count2) {
-  const j = winnersRound - 1;
-  return j % 2 === 1 ? count2 + 1 - position : position;
-}
-function doubleElimination(entrants, options = {}) {
-  var _a, _b;
-  const bestOf = (_a = options.bestOf) != null ? _a : 1;
-  const { matches, rounds, size } = winnersBracket(entrants, bestOf);
-  const winnersFinal = winnersId(rounds, 1);
-  let losersFinal = null;
-  if (rounds >= 2) {
-    const firstCount = size / 4;
-    for (let i = 1; i <= firstCount; i++) {
-      matches.push(
-        matchDef(
-          losersId(1, i),
-          "L",
-          1,
-          i,
-          [
-            { kind: "loser", matchId: winnersId(1, 2 * i - 1) },
-            { kind: "loser", matchId: winnersId(1, 2 * i) }
-          ],
-          bestOf
-        )
-      );
-    }
-    for (let j = 1; j <= rounds - 1; j++) {
-      const evenRound = 2 * j;
-      const count2 = size / __pow(2, j + 1);
-      for (let i = 1; i <= count2; i++) {
-        matches.push(
-          matchDef(
-            losersId(evenRound, i),
-            "L",
-            evenRound,
-            i,
-            [
-              { kind: "winner", matchId: losersId(evenRound - 1, i) },
-              { kind: "loser", matchId: winnersId(j + 1, dropIn(j + 1, i, count2)) }
-            ],
-            bestOf
-          )
-        );
-      }
-      if (j < rounds - 1) {
-        const oddRound = evenRound + 1;
-        for (let i = 1; i <= count2 / 2; i++) {
-          matches.push(
-            matchDef(
-              losersId(oddRound, i),
-              "L",
-              oddRound,
-              i,
-              [
-                { kind: "winner", matchId: losersId(evenRound, 2 * i - 1) },
-                { kind: "winner", matchId: losersId(evenRound, 2 * i) }
-              ],
-              bestOf
-            )
-          );
-        }
-      }
-    }
-    losersFinal = losersId(2 * (rounds - 1), 1);
-  }
-  const challenger = losersFinal ? { kind: "winner", matchId: losersFinal } : { kind: "loser", matchId: winnersFinal };
-  matches.push(matchDef("GF1", "GF", 1, 1, [{ kind: "winner", matchId: winnersFinal }, challenger], bestOf));
-  if ((_b = options.grandFinalReset) != null ? _b : true) {
-    const reset = matchDef("GF2", "GF", 2, 1, [{ kind: "loser", matchId: "GF1" }, { kind: "winner", matchId: "GF1" }], bestOf);
-    reset.onlyIf = { matchId: "GF1", winner: 1 };
-    matches.push(reset);
-  }
-  return matches;
-}
-
-// src/tournament/engine/round_robin.ts
-function roundRobinId(group, round, order) {
-  return `RR-g${group}-r${round}-${order}`;
-}
-function splitGroups(seeded, groupSize) {
-  const count2 = Math.max(1, Math.ceil(seeded.length / Math.max(2, groupSize)));
-  const groups = [];
-  for (let g = 0; g < count2; g++) groups.push([]);
-  seeded.forEach((id, index) => {
-    const row = Math.floor(index / count2);
-    const position = index % count2;
-    groups[row % 2 === 0 ? position : count2 - 1 - position].push(id);
-  });
-  return groups;
-}
-function circlePairings(players) {
-  const ring = players.slice();
-  if (ring.length % 2 === 1) ring.push(null);
-  const n = ring.length;
-  const rounds = [];
-  for (let r = 0; r < n - 1; r++) {
-    const pairs = [];
-    for (let i = 0; i < n / 2; i++) {
-      const a = ring[i];
-      const b = ring[n - 1 - i];
-      if (a === null || b === null) continue;
-      const ia = players.indexOf(a);
-      const ib = players.indexOf(b);
-      pairs.push(ia < ib ? [a, b] : [b, a]);
-    }
-    rounds.push(pairs);
-    const last = ring.pop();
-    ring.splice(1, 0, last);
-  }
-  return rounds;
-}
-function roundRobin(seeded, options = {}) {
-  var _a, _b;
-  const bestOf = (_a = options.bestOf) != null ? _a : 1;
-  const groups = splitGroups(seeded, (_b = options.groupSize) != null ? _b : seeded.length);
-  const matches = [];
-  groups.forEach((members, g) => {
-    circlePairings(members).forEach((pairs, r) => {
-      pairs.forEach(([a, b], i) => {
-        matches.push({
-          id: roundRobinId(g + 1, r + 1, i + 1),
-          stage: "RR",
-          round: r + 1,
-          order: i + 1,
-          group: g + 1,
-          slots: [
-            { kind: "entrant", id: a },
-            { kind: "entrant", id: b }
-          ],
-          bestOf,
-          games: []
-        });
-      });
-    });
-  });
-  return matches;
-}
-
-// src/tournament/engine/standings.ts
-var DEFAULT_TIEBREAKERS = {
-  round_robin: ["game_wins", "head_to_head", "seed"],
-  swiss: ["buchholz", "head_to_head", "seed"]
-};
-function pointsFor(match, side) {
-  const o = match.outcome;
-  if (!o) return 0;
-  if (o.draw) return 0.5;
-  return o.winnerSide === side ? 1 : 0;
-}
-function headToHead(id, group, matches) {
-  let points = 0;
-  for (const m of matches) {
-    if (m.status !== "done" || !m.outcome) continue;
-    const [a, b] = m.players;
-    if (a === id && typeof b === "string" && group.has(b)) points += pointsFor(m, 0);
-    if (b === id && typeof a === "string" && group.has(a)) points += pointsFor(m, 1);
-  }
-  return points;
-}
-function tiebreakKey(row, tiebreaker, group, matches) {
-  switch (tiebreaker) {
-    case "buchholz":
-      return row.buchholz;
-    case "game_wins":
-      return row.gameWins;
-    case "game_diff":
-      return row.gameWins - row.gameLosses;
-    case "head_to_head":
-      return headToHead(row.id, group, matches);
-    case "seed":
-      return -row.seed;
-  }
-}
-function computeStandings(seeded, matches, tiebreakers, dropped = []) {
-  const droppedSet = new Set(dropped);
-  const rows = {};
-  seeded.forEach((id, index) => {
-    rows[id] = {
-      id,
-      rank: 0,
-      seed: index + 1,
-      points: 0,
-      played: 0,
-      matchWins: 0,
-      draws: 0,
-      losses: 0,
-      byes: 0,
-      gameWins: 0,
-      gameLosses: 0,
-      buchholz: 0,
-      dropped: droppedSet.has(id),
-      opponents: []
-    };
-  });
-  for (const m of matches) {
-    if (m.status !== "done" || !m.outcome) continue;
-    const [a, b] = m.players;
-    for (const side of [0, 1]) {
-      const me = side === 0 ? a : b;
-      const them = side === 0 ? b : a;
-      if (typeof me !== "string" || !rows[me]) continue;
-      const row = rows[me];
-      if (them === null) {
-        if (m.outcome.reason === "bye") {
-          row.byes++;
-          row.matchWins++;
-          row.points += 1;
-        }
-        continue;
-      }
-      row.played++;
-      row.gameWins += m.wins[side];
-      row.gameLosses += m.wins[side === 0 ? 1 : 0];
-      if (typeof them === "string") row.opponents.push(them);
-      const p = pointsFor(m, side);
-      row.points += p;
-      if (p === 1) row.matchWins++;
-      else if (p === 0.5) row.draws++;
-      else row.losses++;
-    }
-  }
-  for (const id of Object.keys(rows)) {
-    const row = rows[id];
-    row.buchholz = row.opponents.reduce((sum, o) => sum + (rows[o] ? rows[o].points : 0), 0);
-  }
-  let groups = [seeded.map((id) => rows[id])];
-  const order = [() => (row) => row.points];
-  for (const t of tiebreakers) order.push((group) => (row) => tiebreakKey(row, t, group, matches));
-  if (tiebreakers.indexOf("seed") === -1) order.push(() => (row) => -row.seed);
-  for (const makeKey of order) {
-    const next = [];
-    for (const group of groups) {
-      if (group.length === 1) {
-        next.push(group);
-        continue;
-      }
-      const key = makeKey(new Set(group.map((r) => r.id)));
-      const keyed = group.map((row) => ({ row, k: key(row) }));
-      keyed.sort((x, y) => y.k - x.k);
-      let current = [];
-      let last = null;
-      for (const { row, k } of keyed) {
-        if (last !== null && k !== last) {
-          next.push(current);
-          current = [];
-        }
-        current.push(row);
-        last = k;
-      }
-      next.push(current);
-    }
-    groups = next;
-  }
-  const result = [];
-  for (const group of groups) {
-    for (const row of group) {
-      const _a = row, { opponents } = _a, rest = __objRest(_a, ["opponents"]);
-      result.push(__spreadProps(__spreadValues({}, rest), { rank: result.length + 1 }));
-    }
-  }
-  return result;
-}
-
-// src/tournament/engine/swiss.ts
-function swissId(round, order) {
-  return `SW${round}-${order}`;
-}
-function defaultSwissRounds(entrants) {
-  let rounds = 0;
-  while (__pow(2, rounds) < entrants) rounds++;
-  return Math.max(1, rounds);
-}
-function preferenceOrder(players) {
-  const sorted = players.slice().sort((a, b) => b.points - a.points || a.seed - b.seed);
-  const out = [];
-  let i = 0;
-  let carried = [];
-  while (i < sorted.length) {
-    const points = sorted[i].points;
-    const group = carried.slice();
-    while (i < sorted.length && sorted[i].points === points) group.push(sorted[i++]);
-    carried = [];
-    if (group.length % 2 === 1 && i < sorted.length) carried.push(group.pop());
-    const half = Math.ceil(group.length / 2);
-    for (let k = 0; k < half; k++) {
-      out.push(group[k]);
-      if (k + half < group.length) out.push(group[k + half]);
-    }
-  }
-  return out.concat(carried);
-}
-var SEARCH_LIMIT = 2e5;
-function pairWithoutRematches(players) {
-  const used = new Array(players.length).fill(false);
-  const pairs = [];
-  let steps = 0;
-  const search = () => {
-    if (++steps > SEARCH_LIMIT) return false;
-    const i = used.indexOf(false);
-    if (i === -1) return true;
-    used[i] = true;
-    for (let j = i + 1; j < players.length; j++) {
-      if (used[j]) continue;
-      if (players[i].opponents.indexOf(players[j].id) !== -1) continue;
-      used[j] = true;
-      pairs.push([players[i], players[j]]);
-      if (search()) return true;
-      pairs.pop();
-      used[j] = false;
-    }
-    used[i] = false;
-    return false;
-  };
-  return search() ? pairs : null;
-}
-function pairSwissRound(players, round, bestOf = 1) {
-  let pool = preferenceOrder(players);
-  const matches = [];
-  let bye = null;
-  if (pool.length % 2 === 1) {
-    for (let k = pool.length - 1; k >= 0; k--) {
-      if (!pool[k].hadBye) {
-        bye = pool[k];
-        break;
-      }
-    }
-    if (!bye) bye = pool[pool.length - 1];
-    pool = pool.filter((p) => p !== bye);
-  }
-  let pairs = pairWithoutRematches(pool);
-  if (!pairs) {
-    pairs = [];
-    for (let k = 0; k + 1 < pool.length; k += 2) pairs.push([pool[k], pool[k + 1]]);
-  }
-  pairs.forEach(([a, b], index) => {
-    const [left, right] = a.points > b.points || a.points === b.points && a.seed < b.seed ? [a, b] : [b, a];
-    matches.push({
-      id: swissId(round, index + 1),
-      stage: "SW",
-      round,
-      order: index + 1,
-      slots: [
-        { kind: "entrant", id: left.id },
-        { kind: "entrant", id: right.id }
-      ],
-      bestOf,
-      games: []
-    });
-  });
-  if (bye) {
-    matches.push({
-      id: swissId(round, matches.length + 1),
-      stage: "SW",
-      round,
-      order: matches.length + 1,
-      slots: [{ kind: "entrant", id: bye.id }, { kind: "bye" }],
-      bestOf,
-      games: []
-    });
-  }
-  return matches;
-}
-
-// src/tournament/engine/bracket.ts
-var MIN_ENTRANTS = 2;
-var MAX_ENTRANTS = 128;
-var BEST_OF_CHOICES = [1, 3, 5, 7];
-function tiebreakersFor(bracket) {
-  if (bracket.options.tiebreakers) return bracket.options.tiebreakers;
-  return bracket.format === "swiss" ? DEFAULT_TIEBREAKERS.swiss : DEFAULT_TIEBREAKERS.round_robin;
-}
-function createBracket(format, seeded, options = {}, bestOf = 1) {
-  var _a, _b, _c;
-  if (seeded.length < MIN_ENTRANTS) return err({ code: "too_few_entrants", message: `At least ${MIN_ENTRANTS} entrants are needed` });
-  if (seeded.length > MAX_ENTRANTS) return err({ code: "invalid", message: `At most ${MAX_ENTRANTS} entrants` });
-  if (new Set(seeded).size !== seeded.length) return err({ code: "invalid", message: "Entrants must be unique" });
-  if (BEST_OF_CHOICES.indexOf(bestOf) === -1) return err({ code: "invalid", message: "bestOf must be 1, 3, 5 or 7" });
-  const seeds = seeded.slice();
-  switch (format) {
-    case "single_elim":
-      return ok({ format, seeds, options: __spreadValues({}, options), matches: singleElimination(seeds.length, bestOf) });
-    case "double_elim": {
-      const opts = __spreadProps(__spreadValues({}, options), { grandFinalReset: (_a = options.grandFinalReset) != null ? _a : true });
-      return ok({ format, seeds, options: opts, matches: doubleElimination(seeds.length, { bestOf, grandFinalReset: opts.grandFinalReset }) });
-    }
-    case "round_robin": {
-      const groupSize = (_b = options.groupSize) != null ? _b : seeds.length;
-      if (groupSize < 2) return err({ code: "invalid", message: "Groups need at least 2 players" });
-      const groups = splitGroups(seeds, groupSize);
-      if (groups.some((g) => g.length < 2)) return err({ code: "invalid", message: "That group size leaves a group with one player" });
-      return ok({ format, seeds, options: __spreadProps(__spreadValues({}, options), { groupSize }), matches: roundRobin(seeds, { groupSize, bestOf }) });
-    }
-    case "swiss": {
-      const swissRounds = (_c = options.swissRounds) != null ? _c : defaultSwissRounds(seeds.length);
-      if (swissRounds < 1 || swissRounds >= seeds.length) {
-        return err({ code: "invalid", message: "Swiss needs at least 1 round and fewer rounds than players" });
-      }
-      const players = seeds.map((id, i) => ({ id, seed: i + 1, points: 0, hadBye: false, opponents: [] }));
-      return ok({ format, seeds, options: __spreadProps(__spreadValues({}, options), { swissRounds }), matches: pairSwissRound(players, 1, bestOf) });
-    }
-  }
-}
-function replaceMatch(bracket, def) {
-  return __spreadProps(__spreadValues({}, bracket), { matches: bracket.matches.map((m) => m.id === def.id ? def : m) });
-}
-function playable(resolved) {
-  return (resolved.status === "ready" || resolved.status === "in_progress") && typeof resolved.players[0] === "string" && typeof resolved.players[1] === "string";
-}
-function findMatch(bracket, matchId, dropped) {
-  const resolved = resolveBracket(bracket, dropped);
-  const match = resolved.byId[matchId];
-  if (!match) return err({ code: "unknown_match", message: `No match ${matchId}` });
-  return ok({ resolved, match });
-}
-function recordGame(bracket, matchId, outcome, dropped = []) {
-  const found = findMatch(bracket, matchId, dropped);
-  if (!found.ok) return found;
-  const m = found.value.match;
-  if (!playable(m)) return err({ code: "not_playable", message: `Match ${matchId} is ${m.status}` });
-  const def = m.def;
-  const fresh = m.stale || !def.playedBy;
-  const games = fresh ? [] : def.games;
-  return ok(
-    replaceMatch(bracket, __spreadProps(__spreadValues({}, def), {
-      playedBy: [m.players[0], m.players[1]],
-      games: games.concat([outcome]),
-      decision: fresh ? void 0 : def.decision
-    }))
-  );
-}
-function validDecision(decision, stage) {
-  if (decision.kind === "override" && decision.outcome === "draw") return drawsCount(stage);
-  return true;
-}
-function disturbed(before, after) {
-  const ids = [];
-  for (const m of after.matches) {
-    const def = m.def;
-    if (def.games.length === 0 && !def.decision) continue;
-    const was = before.byId[def.id];
-    if (!was) continue;
-    if (was.players[0] !== m.players[0] || was.players[1] !== m.players[1]) ids.push(def.id);
-  }
-  return ids;
-}
-function clearResults(def) {
-  const _a = def, { playedBy, decision } = _a, rest = __objRest(_a, ["playedBy", "decision"]);
-  return __spreadProps(__spreadValues({}, rest), { games: [] });
-}
-function decideMatch(bracket, matchId, decision, options = {}) {
-  var _a;
-  const dropped = (_a = options.dropped) != null ? _a : [];
-  const found = findMatch(bracket, matchId, dropped);
-  if (!found.ok) return found;
-  const m = found.value.match;
-  if (m.status === "waiting" || m.status === "void") return err({ code: "not_playable", message: `Match ${matchId} is ${m.status}` });
-  if (typeof m.players[0] !== "string" || typeof m.players[1] !== "string") {
-    return err({ code: "not_playable", message: `Match ${matchId} is a bye` });
-  }
-  if (!validDecision(decision, m.def.stage)) return err({ code: "invalid", message: "Draws only exist in round robin and Swiss" });
-  const keepGames = !m.stale && m.def.playedBy !== void 0;
-  let next = replaceMatch(bracket, __spreadProps(__spreadValues({}, m.def), {
-    playedBy: [m.players[0], m.players[1]],
-    games: keepGames ? m.def.games : [],
-    decision
-  }));
-  const before = found.value.resolved;
-  for (let guard = 0; guard < next.matches.length + 1; guard++) {
-    const after = resolveBracket(next, dropped);
-    const hit = disturbed(before, after).filter((id) => id !== matchId);
-    if (hit.length === 0) return ok(next);
-    if (!options.resetDownstream) {
-      return err({ code: "downstream_played", message: "Later matches already have results", matchIds: hit });
-    }
-    for (const id of hit) {
-      const def = next.matches.find((x) => x.id === id);
-      next = replaceMatch(next, clearResults(def));
-    }
-  }
-  return ok(next);
-}
-function clearMatch(bracket, matchId, options = {}) {
-  var _a;
-  const dropped = (_a = options.dropped) != null ? _a : [];
-  const found = findMatch(bracket, matchId, dropped);
-  if (!found.ok) return found;
-  let next = replaceMatch(bracket, clearResults(found.value.match.def));
-  const before = found.value.resolved;
-  for (let guard = 0; guard < next.matches.length + 1; guard++) {
-    const hit = disturbed(before, resolveBracket(next, dropped)).filter((id) => id !== matchId);
-    if (hit.length === 0) return ok(next);
-    if (!options.resetDownstream) return err({ code: "downstream_played", message: "Later matches already have results", matchIds: hit });
-    for (const id of hit) next = replaceMatch(next, clearResults(next.matches.find((x) => x.id === id)));
-  }
-  return ok(next);
-}
-function setRoundBestOf(bracket, stage, round, bestOf) {
-  if (BEST_OF_CHOICES.indexOf(bestOf) === -1) return err({ code: "invalid", message: "bestOf must be 1, 3, 5 or 7" });
-  return ok(__spreadProps(__spreadValues({}, bracket), {
-    matches: bracket.matches.map((m) => m.stage === stage && m.round === round && m.games.length === 0 && !m.decision ? __spreadProps(__spreadValues({}, m), { bestOf }) : m)
-  }));
-}
-function swissRoundsPlayed(bracket) {
-  return bracket.matches.reduce((max, m) => m.stage === "SW" ? Math.max(max, m.round) : max, 0);
-}
-function nextSwissRound(bracket, dropped = [], bestOf = 1) {
-  var _a;
-  if (bracket.format !== "swiss") return err({ code: "invalid", message: "Not a Swiss bracket" });
-  const played = swissRoundsPlayed(bracket);
-  if (played >= ((_a = bracket.options.swissRounds) != null ? _a : 0)) return err({ code: "no_more_rounds", message: "Every Swiss round has been paired" });
-  const resolved = resolveBracket(bracket, dropped);
-  if (resolved.matches.some((m) => m.def.round === played && m.status !== "done")) {
-    return err({ code: "round_unfinished", message: `Round ${played} is not finished` });
-  }
-  const standings = computeStandings(bracket.seeds, resolved.matches, ["seed"], dropped);
-  const droppedSet = new Set(dropped);
-  const players = standings.filter((row) => !droppedSet.has(row.id)).map((row) => {
-    const opponents = [];
-    let hadBye = false;
-    for (const m of resolved.matches) {
-      const [a, b] = m.players;
-      if (a === row.id && b === null) hadBye = true;
-      if (a === row.id && typeof b === "string") opponents.push(b);
-      if (b === row.id && typeof a === "string") opponents.push(a);
-    }
-    return { id: row.id, seed: row.seed, points: row.points, hadBye, opponents };
-  });
-  if (players.length < 2) return err({ code: "too_few_entrants", message: "Fewer than 2 players are left" });
-  return ok(__spreadProps(__spreadValues({}, bracket), { matches: bracket.matches.concat(pairSwissRound(players, played + 1, bestOf)) }));
-}
-function isFinished(bracket, dropped = []) {
-  var _a;
-  if (bracket.format === "swiss" && swissRoundsPlayed(bracket) < ((_a = bracket.options.swissRounds) != null ? _a : 0)) return false;
-  return resolveBracket(bracket, dropped).matches.every((m) => m.status === "done" || m.status === "void");
-}
-function finalPlacements(bracket, dropped = []) {
-  var _a, _b;
-  const resolved = resolveBracket(bracket, dropped);
-  if (bracket.format === "round_robin" || bracket.format === "swiss") {
-    const tiebreakers = tiebreakersFor(bracket);
-    if (bracket.format === "swiss") {
-      return computeStandings(bracket.seeds, resolved.matches, tiebreakers, dropped).map((r) => ({ id: r.id, place: r.rank }));
-    }
-    const groups = splitGroups(bracket.seeds, (_a = bracket.options.groupSize) != null ? _a : bracket.seeds.length);
-    const tables = groups.map(
-      (members, g) => computeStandings(
-        members,
-        resolved.matches.filter((m) => m.def.group === g + 1),
-        tiebreakers,
-        dropped
-      )
-    );
-    const out2 = [];
-    const longest = Math.max(...tables.map((t) => t.length));
-    for (let rank = 0; rank < longest; rank++) {
-      const place = out2.length + 1;
-      for (const table of tables) if (table[rank]) out2.push({ id: table[rank].id, place });
-    }
-    return out2;
-  }
-  const lives = bracket.format === "double_elim" ? 2 : 1;
-  const losses = {};
-  const lastLoss = {};
-  const out = {};
-  let champion = null;
-  for (let index = 0; index < resolved.matches.length; index++) {
-    const m = resolved.matches[index];
-    if (m.status !== "done" || !m.outcome || m.outcome.draw) continue;
-    const [a, b] = m.players;
-    const losers = [];
-    if (m.outcome.loser) losers.push(m.outcome.loser);
-    else if (m.outcome.winner === null && typeof a === "string" && typeof b === "string") losers.push(a, b);
-    for (const id of losers) {
-      losses[id] = ((_b = losses[id]) != null ? _b : 0) + 1;
-      lastLoss[id] = index;
-      if (losses[id] >= lives) out[id] = index;
-    }
-    if (m.outcome.winner) champion = m.outcome.winner;
-  }
-  const finished = isFinished(bracket, dropped);
-  if (finished) {
-    for (const id of bracket.seeds) if (id !== champion && out[id] === void 0 && lastLoss[id] !== void 0) out[id] = lastLoss[id];
-  }
-  const alive = bracket.seeds.filter((id) => out[id] === void 0);
-  const ranked = bracket.seeds.filter((id) => out[id] !== void 0).sort((x, y) => out[y] - out[x] || bracket.seeds.indexOf(x) - bracket.seeds.indexOf(y));
-  const roundKey = (id) => {
-    const def = resolved.matches[out[id]].def;
-    return `${def.stage}${def.round}`;
-  };
-  const result = [];
-  if (finished && champion !== null) result.push({ id: champion, place: 1 });
-  const ahead = finished ? result.length : alive.length;
-  ranked.forEach((id, i) => {
-    const prev = ranked[i - 1];
-    const place = prev !== void 0 && roundKey(prev) === roundKey(id) ? result[result.length - 1].place : ahead + i + 1;
-    result.push({ id, place });
-  });
-  return result;
-}
-
-// src/tournament/lobby_state.ts
-function lobbiesToClose(t) {
-  const out = [];
-  if (!t.lobbies) return out;
-  for (const matchId of Object.keys(t.lobbies)) {
-    const lobby = t.lobbies[matchId];
-    if (lobby.status !== "open" && lobby.status !== "disputed") continue;
-    const clock = t.clock ? t.clock.matches[matchId] : void 0;
-    if (t.status !== "running" || !clock || clock.phase === "closed") out.push({ matchId, code: lobby.code });
-  }
-  return out;
-}
-
-// src/tournament/engine/schedule.ts
-var MINUTE_MS = 60 * 1e3;
-var HOUR_MS = 60 * MINUTE_MS;
-function roundSteps(bracket) {
-  var _a;
-  const maxRound = (stage) => bracket.matches.reduce((max, m) => m.stage === stage ? Math.max(max, m.round) : max, 0);
-  switch (bracket.format) {
-    case "single_elim": {
-      const steps = [];
-      for (let r = 1; r <= maxRound("W"); r++) steps.push([{ stage: "W", round: r }]);
-      return steps;
-    }
-    case "double_elim": {
-      const k = maxRound("W");
-      const steps = [[{ stage: "W", round: 1 }]];
-      for (let j = 1; j <= k - 1; j++) {
-        steps.push([
-          { stage: "W", round: j + 1 },
-          { stage: "L", round: 2 * j - 1 }
-        ]);
-        steps.push([{ stage: "L", round: 2 * j }]);
-      }
-      steps.push([{ stage: "GF", round: 1 }]);
-      if (bracket.matches.some((m) => m.id === "GF2")) steps.push([{ stage: "GF", round: 2 }]);
-      return steps;
-    }
-    case "round_robin": {
-      const steps = [];
-      for (let r = 1; r <= maxRound("RR"); r++) steps.push([{ stage: "RR", round: r }]);
-      return steps;
-    }
-    case "swiss": {
-      const steps = [];
-      for (let r = 1; r <= ((_a = bracket.options.swissRounds) != null ? _a : 0); r++) steps.push([{ stage: "SW", round: r }]);
-      return steps;
-    }
-  }
-}
-function validateSchedule(bracket, schedule) {
-  const steps = roundSteps(bracket).length;
-  if (schedule.length === 0) return err({ code: "invalid", message: "The schedule needs at least one block" });
-  let previous = 0;
-  for (let i = 0; i < schedule.length; i++) {
-    const b = schedule[i];
-    if (b.untilStep <= previous) return err({ code: "invalid", message: `Block ${i + 1} covers no rounds` });
-    previous = b.untilStep;
-    if (b.play.kind === "live" && (b.play.readyUpMinutes < 2 || b.play.readyUpMinutes > 30)) {
-      return err({ code: "invalid", message: "Ready-up time must be 2-30 minutes" });
-    }
-    if (b.play.kind === "window" && b.play.closesAt === void 0 && !(b.play.durationMinutes && b.play.durationMinutes > 0)) {
-      return err({ code: "invalid", message: "A play window needs a closing time or a duration" });
-    }
-    if (b.seriesReadyUpMinutes < 2 || b.seriesReadyUpMinutes > 30) {
-      return err({ code: "invalid", message: "Series ready-up time must be 2-30 minutes" });
-    }
-    if (b.unplayed.fallbackAfterHours < 0 || b.unplayed.fallbackAfterHours > 12) {
-      return err({ code: "invalid", message: "Fallback delay must be 0-12 hours" });
-    }
-    if (i === 0 && b.start.kind === "after_previous" && b.start.breakMinutes !== 0) {
-      return err({ code: "invalid", message: "The first block starts with the tournament" });
-    }
-    if (bracket.format === "swiss" && b.opening === "rolling") {
-      return err({ code: "invalid", message: "Swiss rounds always open together" });
-    }
-    if (b.checkInMinutes !== void 0) {
-      if (b.start.kind !== "at") return err({ code: "invalid", message: "Only a round that starts at a set time can have a check-in" });
-      if (!Number.isInteger(b.checkInMinutes) || b.checkInMinutes < 10 || b.checkInMinutes > 60) {
-        return err({ code: "invalid", message: "A round check-in must be 10-60 minutes" });
-      }
-    }
-  }
-  if (previous !== steps) return err({ code: "invalid", message: `The schedule must cover all ${steps} rounds` });
-  return ok(true);
-}
-function presetSchedule(bracket, preset, options = {}) {
-  var _a, _b, _c, _d;
-  const steps = roundSteps(bracket).length;
-  const base = { seriesReadyUpMinutes: 3, unplayed: { fallbackAfterHours: 0, fallback: "higher_seed" } };
-  const live = { kind: "live", readyUpMinutes: (_a = options.readyUpMinutes) != null ? _a : 10 };
-  if (preset === "live_event") {
-    const breakMinutes = (_b = options.breakMinutes) != null ? _b : 0;
-    if (breakMinutes === 0) {
-      return [__spreadProps(__spreadValues({}, base), { untilStep: steps, start: { kind: "after_previous", breakMinutes: 0 }, opening: bracket.format === "swiss" ? "synchronized" : "rolling", play: live })];
-    }
-    const blocks2 = [];
-    for (let s = 1; s <= steps; s++) {
-      blocks2.push(__spreadProps(__spreadValues({}, base), { untilStep: s, start: { kind: "after_previous", breakMinutes: s === 1 ? 0 : breakMinutes }, opening: "synchronized", play: live }));
-    }
-    return blocks2;
-  }
-  if (preset === "live_fixed_rounds") {
-    const starts = (_c = options.roundStarts) != null ? _c : [];
-    const blocks2 = [];
-    for (let s = 1; s <= steps; s++) {
-      const at = starts[s - 1];
-      blocks2.push(__spreadProps(__spreadValues({}, base), {
-        untilStep: s,
-        start: at !== void 0 ? { kind: "at", at } : s === 1 ? { kind: "after_previous", breakMinutes: 0 } : { kind: "manual" },
-        opening: "synchronized",
-        play: live
-      }));
-    }
-    return blocks2;
-  }
-  const window = { kind: "window", durationMinutes: (_d = options.windowMinutes) != null ? _d : 7 * 24 * 60 };
-  const blocks = [];
-  for (let s = 1; s <= steps; s++) {
-    blocks.push(__spreadProps(__spreadValues({}, base), {
-      unplayed: { fallbackAfterHours: 12, fallback: "higher_seed" },
-      untilStep: s,
-      start: { kind: "after_previous", breakMinutes: 0 },
-      opening: "synchronized",
-      play: window,
-      reminders: [24 * 60, 60]
-    }));
-  }
-  return blocks;
-}
-function newTimetable(startedAt, schedule) {
-  return { startedAt, blocks: schedule.map(() => ({})), matches: {} };
-}
-function locate(bracket, schedule) {
-  const steps = roundSteps(bracket);
-  const out = {};
-  let block = 0;
-  steps.forEach((step, index) => {
-    while (block < schedule.length - 1 && index >= schedule[block].untilStep) block++;
-    for (const r of step) out[`${r.stage}${r.round}`] = { block, step: index };
-  });
-  return out;
-}
-function blockOfRound(bracket, schedule, stage, round) {
-  const loc = locate(bracket, schedule)[`${stage}${round}`];
-  return loc ? schedule[loc.block] : null;
-}
-function blockStartTime(i, schedule, state) {
-  const clock = state.blocks[i];
-  if (clock.startRequestedAt !== void 0) return clock.startRequestedAt;
-  const rule = schedule[i].start;
-  if (rule.kind === "at") return rule.at;
-  if (rule.kind === "manual") return null;
-  if (i === 0) return state.startedAt + rule.breakMinutes * MINUTE_MS;
-  const previous = state.blocks[i - 1].finishedAt;
-  return previous === void 0 ? null : previous + rule.breakMinutes * MINUTE_MS;
-}
-function deadlineFor(play, opened) {
-  if (play.kind === "live") return opened + play.readyUpMinutes * MINUTE_MS;
-  if (play.closesAt !== void 0) return play.closesAt;
-  return play.durationMinutes ? opened + play.durationMinutes * MINUTE_MS : null;
-}
-function cloneState(state) {
-  const matches = {};
-  for (const id of Object.keys(state.matches)) {
-    const m = state.matches[id];
-    matches[id] = __spreadProps(__spreadValues({}, m), { ready: [m.ready[0], m.ready[1]], readiedAt: [m.readiedAt[0], m.readiedAt[1]], readyLog: m.readyLog.slice(), remindersSent: m.remindersSent.slice() });
-  }
-  return __spreadProps(__spreadValues({}, state), { blocks: state.blocks.map((b) => __spreadValues({}, b)), matches });
-}
-function seedOf(bracket, id) {
-  const i = bracket.seeds.indexOf(id);
-  return i === -1 ? Number.MAX_SAFE_INTEGER : i;
-}
-function isSettled(m) {
-  return !m || m.status === "done" || m.status === "void";
-}
-function playersOf(m) {
-  const [a, b] = m.players;
-  return typeof a === "string" && typeof b === "string" ? [a, b] : null;
-}
-function unwrap(r) {
-  if (!r.ok) throw new Error(`timetable: ${r.error.code}: ${r.error.message}`);
-  return r.value;
-}
-function tickTimetable(input) {
-  var _a, _b, _c, _d, _e, _f;
-  const dropped = (_a = input.dropped) != null ? _a : [];
-  const { schedule, now } = input;
-  let bracket = input.bracket;
-  const state = cloneState(input.state);
-  const events = [];
-  const wake = [];
-  const out = () => ({ bracket, state, events, nextWakeAt: wake.length ? Math.max(now + 1, Math.min(...wake)) : null });
-  if (state.finishedAt !== void 0 || state.pausedSince !== void 0) return { bracket, state, events, nextWakeAt: null };
-  const where = locate(bracket, schedule);
-  const stepCount = roundSteps(bracket).length;
-  for (let pass = 0; pass < 1e3; pass++) {
-    let changed2 = false;
-    wake.length = 0;
-    let resolved = resolveBracket(bracket, dropped);
-    if (bracket.format === "swiss") {
-      const played = swissRoundsPlayed(bracket);
-      const current = resolved.matches.filter((m) => m.def.round === played);
-      if (played < ((_b = bracket.options.swissRounds) != null ? _b : 0) && current.every(isSettled)) {
-        const next = nextSwissRound(bracket, dropped, input.bestOfFor ? input.bestOfFor("SW", played + 1) : 1);
-        if (next.ok) {
-          bracket = next.value;
-          events.push({ kind: "swiss_round_paired", round: played + 1 });
-          continue;
-        }
-      }
-    }
-    const swissPaired = bracket.format === "swiss" ? swissRoundsPlayed(bracket) : Number.MAX_SAFE_INTEGER;
-    const stepDone = roundSteps(bracket).map(
-      (step) => step.every((r) => r.stage === "SW" && r.round > swissPaired ? false : resolved.matches.filter((m) => m.def.stage === r.stage && m.def.round === r.round).every(isSettled))
-    );
-    let firstStep = 0;
-    for (let i = 0; i < schedule.length; i++) {
-      const clock = state.blocks[i];
-      const lastStep = schedule[i].untilStep;
-      if (clock.startedAt !== void 0 && clock.finishedAt === void 0 && stepDone.slice(firstStep, lastStep).every(Boolean)) {
-        clock.finishedAt = now;
-        events.push({ kind: "block_finished", block: i });
-        changed2 = true;
-      }
-      if (clock.startedAt === void 0) {
-        const block = schedule[i];
-        if (block.start.kind === "at" && block.checkInMinutes && clock.checkInOpenedAt === void 0 && clock.startRequestedAt === void 0) {
-          const opens = block.start.at - block.checkInMinutes * MINUTE_MS;
-          if (opens <= now) {
-            clock.checkInOpenedAt = now;
-            clock.checkedIn = (_c = clock.checkedIn) != null ? _c : [];
-            events.push({ kind: "round_check_in_opened", block: i, startsAt: block.start.at });
-            changed2 = true;
-          } else wake.push(opens);
-        }
-        const at = blockStartTime(i, schedule, state);
-        if (at !== null && at <= now) {
-          clock.startedAt = now;
-          clock.checkInApplies = !!block.checkInMinutes && block.start.kind === "at" && clock.startRequestedAt === void 0;
-          events.push({ kind: "block_started", block: i });
-          changed2 = true;
-        } else if (at !== null) wake.push(at);
-      }
-      firstStep = lastStep;
-    }
-    if (changed2) continue;
-    for (const m of resolved.matches) {
-      const loc = where[`${m.def.stage}${m.def.round}`];
-      if (!loc) continue;
-      const block = schedule[loc.block];
-      const blockClock = state.blocks[loc.block];
-      const clock = state.matches[m.def.id];
-      const pair = playersOf(m);
-      if (!clock) {
-        if (blockClock.startedAt === void 0 || m.status !== "ready" || !pair) continue;
-        if (block.opening === "synchronized" && !stepDone.slice(0, loc.step).every(Boolean)) continue;
-        if (blockClock.checkInApplies && blockClock.startedAt === now) {
-          const checkedIn = (_d = blockClock.checkedIn) != null ? _d : [];
-          const here = [checkedIn.indexOf(pair[0]) !== -1, checkedIn.indexOf(pair[1]) !== -1];
-          if (!here[0] || !here[1]) {
-            const missing = pair.filter((_, side) => !here[side]);
-            events.push({ kind: "check_in_missed", matchId: m.def.id, missing });
-            const base = {
-              openedAt: now,
-              phase: "closed",
-              deadline: null,
-              ready: [false, false],
-              readiedAt: [null, null],
-              readyLog: [],
-              gamesSeen: m.def.games.length,
-              remindersSent: [],
-              players: pair
-            };
-            if (here[0] || here[1]) {
-              const winner = here[0] ? 0 : 1;
-              bracket = unwrap(decideMatch(bracket, m.def.id, { kind: "forfeit", winner }, { dropped }));
-              state.matches[m.def.id] = base;
-              events.push({ kind: "match_forfeited", matchId: m.def.id, winner });
-            } else {
-              state.matches[m.def.id] = __spreadProps(__spreadValues({}, base), { phase: "unplayed", unplayedSince: now });
-              events.push({ kind: "unplayed", matchId: m.def.id, fallbackAt: now + block.unplayed.fallbackAfterHours * HOUR_MS });
-            }
-            changed2 = true;
-            break;
-          }
-        }
-        const deadline = deadlineFor(block.play, now);
-        state.matches[m.def.id] = {
-          openedAt: now,
-          phase: "ready_up",
-          deadline,
-          ready: [false, false],
-          readiedAt: [null, null],
-          readyLog: [],
-          gamesSeen: m.def.games.length,
-          remindersSent: [],
-          players: pair
-        };
-        events.push({ kind: "match_opened", matchId: m.def.id, players: pair, deadline });
-        changed2 = true;
-        continue;
-      }
-      const reopened = clock.phase === "closed" && m.status !== "done" && m.status !== "void";
-      const repaired = clock.players !== void 0 && pair !== null && (clock.players[0] !== pair[0] || clock.players[1] !== pair[1]);
-      if (reopened || repaired) {
-        delete state.matches[m.def.id];
-        events.push({ kind: "match_reset", matchId: m.def.id });
-        changed2 = true;
-        continue;
-      }
-      if (clock.phase === "closed") continue;
-      if (m.status === "done" || m.status === "void" || !pair) {
-        clock.phase = "closed";
-        clock.deadline = null;
-        changed2 = true;
-        continue;
-      }
-      if (m.def.games.length !== clock.gamesSeen) {
-        clock.gamesSeen = m.def.games.length;
-        clock.phase = "ready_up";
-        clock.ready = [false, false];
-        clock.readiedAt = [null, null];
-        clock.deadline = now + block.seriesReadyUpMinutes * MINUTE_MS;
-        clock.remindersSent = [];
-        events.push({ kind: "series_ready_up", matchId: m.def.id, deadline: clock.deadline });
-        changed2 = true;
-        continue;
-      }
-      if (clock.phase === "ready_up") {
-        if (clock.ready[0] && clock.ready[1]) {
-          clock.phase = "in_game";
-          clock.deadline = null;
-          clock.inGameSince = now;
-          clock.handoff = ((_e = clock.handoff) != null ? _e : 0) + 1;
-          events.push({ kind: "lobby_needed", matchId: m.def.id, players: pair, game: m.def.games.length + 1 });
-          changed2 = true;
-          continue;
-        }
-        if (clock.deadline === null) continue;
-        for (const minutes of (_f = block.reminders) != null ? _f : []) {
-          const at = clock.deadline - minutes * MINUTE_MS;
-          if (clock.remindersSent.indexOf(minutes) !== -1 || at <= clock.openedAt) continue;
-          if (now >= at && now < clock.deadline) {
-            clock.remindersSent.push(minutes);
-            events.push({ kind: "reminder", matchId: m.def.id, minutesLeft: minutes });
-          } else if (now < at) wake.push(at);
-        }
-        if (now < clock.deadline) {
-          wake.push(clock.deadline);
-          continue;
-        }
-        const showed = [clock.readiedAt[0] !== null, clock.readiedAt[1] !== null];
-        const oneSide = showed[0] && !showed[1] ? 0 : showed[1] && !showed[0] ? 1 : null;
-        const firstGame = m.def.games.length === 0;
-        if (oneSide !== null && block.play.kind === "window" && firstGame) {
-          bracket = unwrap(decideMatch(bracket, m.def.id, { kind: "forfeit", winner: oneSide }, { dropped }));
-          clock.phase = "closed";
-          clock.deadline = null;
-          events.push({ kind: "match_forfeited", matchId: m.def.id, winner: oneSide });
-        } else if (oneSide !== null) {
-          bracket = unwrap(recordGame(bracket, m.def.id, oneSide, dropped));
-          clock.deadline = null;
-          events.push({ kind: "game_forfeited", matchId: m.def.id, winner: oneSide });
-        } else {
-          clock.phase = "unplayed";
-          clock.deadline = null;
-          clock.unplayedSince = now;
-          events.push({ kind: "unplayed", matchId: m.def.id, fallbackAt: now + block.unplayed.fallbackAfterHours * HOUR_MS });
-        }
-        changed2 = true;
-        break;
-      }
-      if (clock.phase === "unplayed" && clock.unplayedSince !== void 0) {
-        const at = clock.unplayedSince + block.unplayed.fallbackAfterHours * HOUR_MS;
-        if (now < at) {
-          wake.push(at);
-          continue;
-        }
-        if (block.unplayed.fallback === "both_lose") {
-          bracket = unwrap(decideMatch(bracket, m.def.id, { kind: "double_forfeit" }, { dropped }));
-        } else {
-          const winner = seedOf(bracket, pair[0]) <= seedOf(bracket, pair[1]) ? 0 : 1;
-          bracket = unwrap(decideMatch(bracket, m.def.id, { kind: "forfeit", winner }, { dropped }));
-        }
-        clock.phase = "closed";
-        events.push({ kind: "fallback_applied", matchId: m.def.id, fallback: block.unplayed.fallback });
-        changed2 = true;
-        break;
-      }
-    }
-    if (changed2) continue;
-    resolved = resolveBracket(bracket, dropped);
-    if (stepCount > 0 && isFinished(bracket, dropped) && state.finishedAt === void 0) {
-      state.finishedAt = now;
-      events.push({ kind: "finished" });
-      wake.length = 0;
-    }
-    return out();
-  }
-  throw new Error("timetable: tick did not settle");
-}
-function openClock(state, matchId, phase) {
-  const next = cloneState(state);
-  const clock = next.matches[matchId];
-  if (!clock) return err({ code: "not_playable", message: `Match ${matchId} is not open` });
-  if (phase && clock.phase !== phase) return err({ code: "not_playable", message: `Match ${matchId} is ${clock.phase}` });
-  return ok({ state: next, clock });
-}
-function checkInToRounds(state, playerId) {
-  var _a;
-  const open = state.blocks.filter((b) => b.checkInOpenedAt !== void 0 && b.startedAt === void 0);
-  if (open.length === 0) return err({ code: "not_playable", message: "No round check-in is open" });
-  const next = cloneState(state);
-  for (const b of next.blocks) {
-    if (b.checkInOpenedAt === void 0 || b.startedAt !== void 0) continue;
-    const ids = (_a = b.checkedIn) != null ? _a : [];
-    if (ids.indexOf(playerId) === -1) b.checkedIn = ids.concat([playerId]);
-  }
-  return ok(next);
-}
-function setReady(state, matchId, side, ready2, now) {
-  if (state.pausedSince !== void 0) return err({ code: "not_playable", message: "The tournament is paused" });
-  const r = openClock(state, matchId, "ready_up");
-  if (!r.ok) return r;
-  const { clock } = r.value;
-  clock.ready[side] = ready2;
-  if (ready2) {
-    if (clock.readiedAt[side] === null) clock.readiedAt[side] = now;
-    clock.readyLog.push({ side, at: now });
-  }
-  return ok(r.value.state);
-}
-function extendMatch(state, matchId, minutes, now) {
-  if (!(minutes > 0)) return err({ code: "invalid", message: "Extend by a positive number of minutes" });
-  const r = openClock(state, matchId);
-  if (!r.ok) return r;
-  const { clock } = r.value;
-  if (clock.phase === "ready_up" && clock.deadline !== null) clock.deadline = Math.max(clock.deadline, now) + minutes * MINUTE_MS;
-  else if (clock.phase === "unplayed") {
-    clock.phase = "ready_up";
-    clock.deadline = now + minutes * MINUTE_MS;
-    clock.unplayedSince = void 0;
-    clock.ready = [false, false];
-    clock.readiedAt = [null, null];
-  } else return err({ code: "not_playable", message: `Match ${matchId} is ${clock.phase}` });
-  clock.remindersSent = [];
-  return ok(r.value.state);
-}
-function startBlock(state, block, now) {
-  if (!state.blocks[block]) return err({ code: "invalid", message: `No block ${block + 1}` });
-  if (state.blocks[block].startedAt !== void 0) return err({ code: "invalid", message: "That block has already started" });
-  const next = cloneState(state);
-  next.blocks[block].startRequestedAt = now;
-  return ok(next);
-}
-function pause(state, now) {
-  if (state.pausedSince !== void 0) return err({ code: "invalid", message: "Already paused" });
-  return ok(__spreadProps(__spreadValues({}, cloneState(state)), { pausedSince: now }));
-}
-function resume(state, now) {
-  if (state.pausedSince === void 0) return err({ code: "invalid", message: "Not paused" });
-  const shift = now - state.pausedSince;
-  const next = cloneState(state);
-  next.pausedSince = void 0;
-  for (const id of Object.keys(next.matches)) {
-    const m = next.matches[id];
-    if (m.deadline !== null) m.deadline += shift;
-    if (m.unplayedSince !== void 0) m.unplayedSince += shift;
-  }
-  for (const b of next.blocks) if (b.finishedAt !== void 0) b.finishedAt += shift;
-  return ok(next);
-}
-function reopenReadyUp(state, matchId, now, minutes) {
-  const r = openClock(state, matchId, "in_game");
-  if (!r.ok) return r;
-  const { clock } = r.value;
-  clock.phase = "ready_up";
-  clock.deadline = now + minutes * MINUTE_MS;
-  clock.ready = [false, false];
-  clock.readiedAt = [null, null];
-  clock.inGameSince = void 0;
-  clock.remindersSent = [];
-  return ok(r.value.state);
-}
-
-// src/tournament/engine/seeding.ts
-function seededRng(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = a + 1831565813 >>> 0;
-    let t = a;
-    t = Math.imul(t ^ t >>> 15, t | 1);
-    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
-    return ((t ^ t >>> 14) >>> 0) / 4294967296;
-  };
-}
-function shuffle(items, rng) {
-  const out = items.slice();
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    const tmp = out[i];
-    out[i] = out[j];
-    out[j] = tmp;
-  }
-  return out;
-}
-function seedEntrants(entrants, kind, options = {}) {
-  const ids = entrants.map((e) => e.id);
-  if (new Set(ids).size !== ids.length) {
-    return err({ code: "invalid", message: "Entrants must be unique" });
-  }
-  if (kind === "rating") {
-    const indexed = entrants.map((e, index) => ({ e, index }));
-    indexed.sort((a, b) => {
-      const ra = typeof a.e.rating === "number" ? a.e.rating : null;
-      const rb = typeof b.e.rating === "number" ? b.e.rating : null;
-      if (ra !== null && rb !== null && ra !== rb) return rb - ra;
-      if (ra !== null && rb === null) return -1;
-      if (ra === null && rb !== null) return 1;
-      return a.index - b.index;
-    });
-    return ok(indexed.map((x) => x.e.id));
-  }
-  if (kind === "random") {
-    if (!options.rng) return err({ code: "invalid", message: "Random seeding needs an rng" });
-    return ok(shuffle(ids, options.rng));
-  }
-  const order = options.order;
-  if (!order) return err({ code: "invalid", message: "Manual seeding needs an order" });
-  const known = new Set(ids);
-  const seen = /* @__PURE__ */ new Set();
-  for (const id of order) {
-    if (!known.has(id)) return err({ code: "invalid", message: `Unknown entrant in seeding: ${id}` });
-    if (seen.has(id)) return err({ code: "invalid", message: `Entrant seeded twice: ${id}` });
-    seen.add(id);
-  }
-  if (seen.size !== known.size) {
-    return err({ code: "invalid", message: "Manual seeding must list every entrant" });
-  }
-  return ok(order.slice());
-}
-
-// src/tournament/model.ts
-var TOURNAMENT_MOD_ID = "MultiplayerPvP";
-var FAKE_ENTRANT_PREFIX = "dev-bot-";
-function isFakeEntrant(id) {
-  return id.indexOf(FAKE_ENTRANT_PREFIX) === 0;
-}
-var COCKTAIL_DECK = "b_mp_cocktail";
-var COCKTAIL_NAME_MAX = 32;
-var COCKTAIL_DECKS_MAX = 3;
-var POOL_COCKTAILS_MAX = 8;
-var OFFICIAL_PRIVILEGE = "tournament_official";
-var CREATE_PRIVILEGE = "tournament_create";
-var NAME_MAX = 48;
-var DESCRIPTION_MAX = 500;
-var NOTICE_MAX = 300;
-var ORGANISER_MESSAGE_MAX = 200;
-var CO_ORGANISERS_MAX = 5;
-var EVENTS_KEPT = 200;
-var KEY_PATTERN = /^[A-Za-z0-9_:.-]{1,64}$/;
-var ROUND_KEY_PATTERN = /^((W|L|GF|RR|SW|R)[0-9]{1,3}|FINAL|SEMI|QUARTER|WINNERS_FINAL|LOSERS_FINAL)$/;
-var LOBBY_OPTIONS_MAX_BYTES = 4096;
-var MIN_LEAD_MS = 5 * 60 * 1e3;
-var MAX_LEAD_MS = 90 * 24 * 60 * 60 * 1e3;
-function isInputObject(v) {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-function int(v) {
-  return typeof v === "number" && Number.isInteger(v);
-}
-function validCocktail(value) {
-  if (!isInputObject(value)) return err("The Cocktail needs its decks (cocktail: {decks})");
-  const decks = value.decks;
-  if (!Array.isArray(decks) || decks.length < 1 || decks.length > COCKTAIL_DECKS_MAX) return err(`A Cocktail mixes 1-${COCKTAIL_DECKS_MAX} decks`);
-  for (let i = 0; i < decks.length; i++) {
-    const d = decks[i];
-    if (typeof d !== "string" || !KEY_PATTERN.test(d) || d === COCKTAIL_DECK || decks.indexOf(d) !== i) return err("A Cocktail mixes different decks (not the Cocktail itself)");
-  }
-  const out = { decks };
-  if (value.name !== void 0) {
-    if (typeof value.name !== "string" || value.name.trim().length > COCKTAIL_NAME_MAX) return err(`The Cocktail's name can be at most ${COCKTAIL_NAME_MAX} characters`);
-    if (value.name.trim().length > 0) out.name = value.name.trim();
-  }
-  return ok(out);
-}
-function validRoundSettings(value, partial) {
-  if (!isInputObject(value)) return err("Round settings must be an object");
-  const out = {};
-  for (const key of ["gameMode", "ruleset"]) {
-    const v = value[key];
-    if (v === void 0 && partial) continue;
-    if (typeof v !== "string" || !KEY_PATTERN.test(v)) return err(`${key} is required`);
-    out[key] = v;
-  }
-  if (value.bestOf !== void 0 || !partial) {
-    if (!int(value.bestOf) || BEST_OF_CHOICES.indexOf(value.bestOf) === -1) return err("bestOf must be 1, 3, 5 or 7");
-    out.bestOf = value.bestOf;
-  }
-  const deck = value.deck;
-  if (deck !== void 0 && deck !== null) {
-    if (!isInputObject(deck)) return err("deck must be an object");
-    if (deck.kind === "locked") {
-      if (typeof deck.deck !== "string" || !KEY_PATTERN.test(deck.deck) || !int(deck.stake) || deck.stake < 1 || deck.stake > MAX_STAKE) {
-        return err(`A locked deck needs a deck key and a stake from 1 to ${MAX_STAKE}`);
-      }
-      out.deck = { kind: "locked", deck: deck.deck, stake: deck.stake };
-      if (deck.deck === COCKTAIL_DECK) {
-        const recipe = validCocktail(deck.cocktail);
-        if (!recipe.ok) return recipe;
-        out.deck.cocktail = recipe.value;
-      }
-    } else if (deck.kind === "draft") {
-      const decks = deck.decks;
-      const stakes = deck.stakes;
-      if (!Array.isArray(decks) || decks.length > 64 || !decks.every((d) => typeof d === "string" && KEY_PATTERN.test(d) && d !== COCKTAIL_DECK)) {
-        return err("A draft pool lists up to 64 deck keys (Cocktails go in cocktails)");
-      }
-      const cocktails = [];
-      if (deck.cocktails !== void 0) {
-        if (!Array.isArray(deck.cocktails) || deck.cocktails.length > POOL_COCKTAILS_MAX) return err(`A pool holds at most ${POOL_COCKTAILS_MAX} Cocktails`);
-        for (const c of deck.cocktails) {
-          const recipe = validCocktail(c);
-          if (!recipe.ok) return recipe;
-          cocktails.push(recipe.value);
-        }
-      }
-      if (decks.length + cocktails.length < 1) return err("A draft pool needs at least one deck or Cocktail");
-      if (!Array.isArray(stakes) || stakes.length < 1 || !stakes.every((s) => int(s) && s >= 1 && s <= MAX_STAKE)) {
-        return err(`A draft needs stakes from 1 to ${MAX_STAKE}`);
-      }
-      const orders = ["lower_seed_first", "lower_seed_last", "random", "previous_loser_first"];
-      if (orders.indexOf(deck.banOrder) === -1) return err("Unknown ban order");
-      out.deck = { kind: "draft", decks, stakes, banOrder: deck.banOrder };
-      if (cocktails.length > 0) out.deck.cocktails = cocktails;
-    } else return err("deck.kind must be locked or draft");
-  }
-  if (value.lobbyOptions !== void 0) {
-    if (!isInputObject(value.lobbyOptions)) return err("lobbyOptions must be an object");
-    if (JSON.stringify(value.lobbyOptions).length > LOBBY_OPTIONS_MAX_BYTES) return err("lobbyOptions is too large");
-    out.lobbyOptions = value.lobbyOptions;
-  }
-  return ok(out);
-}
-function validPresetOptions(value) {
-  if (value === void 0) return ok({});
-  if (!isInputObject(value)) return err("Timetable options must be an object");
-  const out = {};
-  const minutes = (key, min, max) => {
-    const v = value[key];
-    if (v === void 0) return null;
-    if (!int(v) || v < min || v > max) return `${key} must be ${min}-${max}`;
-    out[key] = v;
-    return null;
-  };
-  const problem = minutes("breakMinutes", 0, 7 * 24 * 60) || minutes("readyUpMinutes", 2, 30) || minutes("seriesReadyUpMinutes", 2, 30) || minutes("windowMinutes", 10, 30 * 24 * 60);
-  if (problem) return err(problem);
-  if (value.roundStarts !== void 0) {
-    if (!Array.isArray(value.roundStarts) || value.roundStarts.length > 64 || !value.roundStarts.every(int)) return err("roundStarts must be times");
-    out.roundStarts = value.roundStarts;
-  }
-  if (value.fallbackAfterHours !== void 0) {
-    if (typeof value.fallbackAfterHours !== "number" || value.fallbackAfterHours < 0 || value.fallbackAfterHours > 12) return err("fallbackAfterHours must be 0-12");
-    out.fallbackAfterHours = value.fallbackAfterHours;
-  }
-  if (value.fallback !== void 0) {
-    if (value.fallback !== "higher_seed" && value.fallback !== "both_lose") return err("fallback must be higher_seed or both_lose");
-    out.fallback = value.fallback;
-  }
-  return ok(out);
-}
-function validTimetable(value) {
-  if (!isInputObject(value)) return err("timetable is required");
-  if (value.kind === "preset") {
-    const presets = ["live_event", "live_fixed_rounds", "league"];
-    if (presets.indexOf(value.preset) === -1) return err("Unknown timetable preset");
-    const options = validPresetOptions(value.options);
-    if (!options.ok) return options;
-    if (value.rounds === void 0) return ok({ kind: "preset", preset: value.preset, options: options.value });
-    const rounds = validRoundTimings(value.rounds);
-    if (!rounds.ok) return rounds;
-    return ok({ kind: "preset", preset: value.preset, options: options.value, rounds: rounds.value });
-  }
-  if (value.kind === "custom") {
-    if (!Array.isArray(value.blocks) || value.blocks.length < 1 || value.blocks.length > 64) return err("A custom timetable needs 1-64 blocks");
-    if (JSON.stringify(value.blocks).length > 16384) return err("The timetable is too large");
-    return ok({ kind: "custom", blocks: value.blocks });
-  }
-  return err("timetable.kind must be preset or custom");
-}
-function validSettings(input, now, partial) {
-  var _a, _b, _c, _d, _e;
-  const out = {};
-  const has = (key) => input[key] !== void 0;
-  if (has("name") || !partial) {
-    const name = typeof input.name === "string" ? input.name.trim() : "";
-    if (name.length < 3 || name.length > NAME_MAX) return err(`name must be 3-${NAME_MAX} characters`);
-    out.name = name;
-  }
-  if (has("description")) {
-    if (typeof input.description !== "string" || input.description.length > DESCRIPTION_MAX) return err(`description must be at most ${DESCRIPTION_MAX} characters`);
-    out.description = input.description;
-  } else if (!partial) out.description = "";
-  if (has("official") || !partial) {
-    const official = (_a = input.official) != null ? _a : false;
-    if (typeof official !== "boolean") return err("official must be true or false");
-    out.official = official;
-  }
-  if (has("requireRanked") || !partial) {
-    const required = (_b = input.requireRanked) != null ? _b : false;
-    if (typeof required !== "boolean") return err("requireRanked must be true or false");
-    out.requireRanked = required;
-  }
-  if (has("visibility") || !partial) {
-    const v = (_c = input.visibility) != null ? _c : "public";
-    if (v !== "public" && v !== "private") return err("visibility must be public or private");
-    out.visibility = v;
-  }
-  if (has("format") || !partial) {
-    const formats = ["single_elim", "double_elim", "round_robin", "swiss"];
-    if (formats.indexOf(input.format) === -1) return err("Unknown format");
-    out.format = input.format;
-  }
-  if (has("formatOptions")) {
-    const fo = Array.isArray(input.formatOptions) && input.formatOptions.length === 0 ? {} : input.formatOptions;
-    if (!isInputObject(fo)) return err("formatOptions must be an object");
-    const options = {};
-    if (fo.grandFinalReset !== void 0) {
-      if (typeof fo.grandFinalReset !== "boolean") return err("grandFinalReset must be true or false");
-      options.grandFinalReset = fo.grandFinalReset;
-    }
-    if (fo.groupSize !== void 0) {
-      if (!int(fo.groupSize) || fo.groupSize < 2 || fo.groupSize > MAX_ENTRANTS) return err("groupSize must be 2 or more");
-      options.groupSize = fo.groupSize;
-    }
-    if (fo.swissRounds !== void 0) {
-      if (!int(fo.swissRounds) || fo.swissRounds < 1 || fo.swissRounds > 20) return err("swissRounds must be 1-20");
-      options.swissRounds = fo.swissRounds;
-    }
-    out.formatOptions = options;
-  } else if (!partial) out.formatOptions = {};
-  if (has("maxPlayers") || !partial) {
-    if (!int(input.maxPlayers) || input.maxPlayers < MIN_ENTRANTS || input.maxPlayers > MAX_ENTRANTS) return err(`maxPlayers must be ${MIN_ENTRANTS}-${MAX_ENTRANTS}`);
-    out.maxPlayers = input.maxPlayers;
-  }
-  if (has("startsAt") || !partial) {
-    if (!int(input.startsAt) || input.startsAt < now + MIN_LEAD_MS || input.startsAt > now + MAX_LEAD_MS) {
-      return err("startsAt must be at least 5 minutes and at most 90 days away");
-    }
-    out.startsAt = input.startsAt;
-  }
-  if (has("checkInMinutes") || !partial) {
-    const c = input.checkInMinutes === false ? null : (_d = input.checkInMinutes) != null ? _d : null;
-    if (c !== null && (!int(c) || c < 10 || c > 60)) return err("checkInMinutes must be 10-60, or null for no check-in");
-    out.checkInMinutes = c;
-  }
-  if (has("seeding") || !partial) {
-    const s = (_e = input.seeding) != null ? _e : { kind: "rating" };
-    if (!isInputObject(s) || ["rating", "random", "manual"].indexOf(s.kind) === -1) return err("seeding.kind must be rating, random or manual");
-    if (s.board !== void 0 && (typeof s.board !== "string" || !KEY_PATTERN.test(s.board))) return err("seeding.board is not a board key");
-    out.seeding = { kind: s.kind, board: s.board };
-  }
-  if (has("rounds") || !partial) {
-    const r = input.rounds;
-    if (!isInputObject(r)) return err("rounds is required");
-    const defaults = validRoundSettings(r.defaults, false);
-    if (!defaults.ok) return err(`rounds.defaults: ${defaults.error}`);
-    const overrides = {};
-    if (r.overrides !== void 0) {
-      if (!isInputObject(r.overrides)) return err("rounds.overrides must be an object");
-      for (const key of Object.keys(r.overrides)) {
-        if (!ROUND_KEY_PATTERN.test(key)) return err(`Unknown round ${key}`);
-        const o = validRoundSettings(r.overrides[key], true);
-        if (!o.ok) return err(`rounds.overrides.${key}: ${o.error}`);
-        overrides[key] = o.value;
-      }
-    }
-    out.rounds = { defaults: defaults.value, overrides };
-  }
-  if (has("timetable") || !partial) {
-    const t = validTimetable(input.timetable);
-    if (!t.ok) return t;
-    out.timetable = t.value;
-  }
-  return ok(out);
-}
-function roundNumberOf(bracket, stage, round) {
-  const steps = roundSteps(bracket);
-  for (let i = 0; i < steps.length; i++) if (steps[i].some((r) => r.stage === stage && r.round === round)) return i + 1;
-  return null;
-}
-function roundNamesOf(bracket, stage, round) {
-  const last = (s) => bracket.matches.reduce((max, m) => m.stage === s ? Math.max(max, m.round) : max, 0);
-  if (bracket.format === "single_elim" && stage === "W") {
-    const k = last("W");
-    if (round === k) return ["FINAL"];
-    if (round === k - 1) return ["SEMI"];
-    if (round === k - 2) return ["QUARTER"];
-  }
-  if (bracket.format === "double_elim") {
-    if (stage === "GF") return ["FINAL"];
-    if (stage === "W" && round === last("W")) return ["WINNERS_FINAL"];
-    if (stage === "L" && round === last("L")) return ["LOSERS_FINAL"];
-  }
-  return [];
-}
-function roundSettingsFor(t, stage, round, bracket = t.bracket) {
-  const o = t.rounds.overrides;
-  const layers = [t.rounds.defaults];
-  if (bracket) {
-    const n = roundNumberOf(bracket, stage, round);
-    if (n !== null && o[`R${n}`]) layers.push(o[`R${n}`]);
-    for (const name of roundNamesOf(bracket, stage, round)) if (o[name]) layers.push(o[name]);
-  }
-  if (o[`${stage}${round}`]) layers.push(o[`${stage}${round}`]);
-  return Object.assign({}, ...layers);
-}
-function nowFor(t, real) {
-  var _a;
-  return real + ((_a = t.devClockOffsetMs) != null ? _a : 0);
-}
-function roleOf(t, userId) {
-  if (t.organiserId === userId) return "organiser";
-  if (t.coOrganiserIds.indexOf(userId) !== -1) return "co_organiser";
-  if (t.entrants.some((e) => e.userId === userId)) return "entrant";
-  if (t.waitlist.some((e) => e.userId === userId)) return "waitlist";
-  return "none";
-}
-function isManager(t, userId) {
-  const role = roleOf(t, userId);
-  return role === "organiser" || role === "co_organiser";
-}
-function addEvent(t, event2) {
-  var _a;
-  const seq = ((_a = t.eventSeq) != null ? _a : 0) + 1;
-  const events = t.events.concat([__spreadProps(__spreadValues({}, event2), { seq })]);
-  return __spreadProps(__spreadValues({}, t), { eventSeq: seq, events: events.length > EVENTS_KEPT ? events.slice(events.length - EVENTS_KEPT) : events });
-}
-
-// src/tournament/round_timing.ts
-var ROUND_TIMING_KEY = /^(R[0-9]{1,3}|FINAL|SEMI|QUARTER|WINNERS_FINAL|LOSERS_FINAL)$/;
-var BREAK_MAX = 7 * 24 * 60;
-var WINDOW_MAX = 30 * 24 * 60;
-function isObject2(v) {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-function validRoundTimings(value) {
-  if (!isObject2(value)) return err("timetable.rounds must be an object");
-  const out = {};
-  for (const key of Object.keys(value)) {
-    if (!ROUND_TIMING_KEY.test(key)) return err(`timetable.rounds: unknown round ${key}`);
-    const v = value[key];
-    if (!isObject2(v)) return err(`timetable.rounds.${key} must be an object`);
-    const t = {};
-    if (v.breakBefore !== void 0) {
-      if (typeof v.breakBefore !== "number" || !Number.isInteger(v.breakBefore) || v.breakBefore < 0 || v.breakBefore > BREAK_MAX) return err(`timetable.rounds.${key}: breakBefore must be 0-${BREAK_MAX} minutes`);
-      t.breakBefore = v.breakBefore;
-    }
-    if (v.manualStart !== void 0) {
-      if (typeof v.manualStart !== "boolean") return err(`timetable.rounds.${key}: manualStart must be true or false`);
-      t.manualStart = v.manualStart;
-    }
-    if (v.startAt !== void 0) {
-      if (typeof v.startAt !== "number" || !Number.isInteger(v.startAt) || v.startAt <= 0) return err(`timetable.rounds.${key}: startAt must be a time`);
-      t.startAt = v.startAt;
-    }
-    if (v.checkInMinutes !== void 0 && v.checkInMinutes !== false && v.checkInMinutes !== null) {
-      if (t.startAt === void 0) return err(`timetable.rounds.${key}: checkInMinutes needs startAt`);
-      if (typeof v.checkInMinutes !== "number" || !Number.isInteger(v.checkInMinutes) || v.checkInMinutes < 10 || v.checkInMinutes > 60) return err(`timetable.rounds.${key}: checkInMinutes must be 10-60`);
-      t.checkInMinutes = v.checkInMinutes;
-    }
-    if (v.onward !== void 0) {
-      if (typeof v.onward !== "boolean") return err(`timetable.rounds.${key}: onward must be true or false`);
-      t.onward = v.onward;
-    }
-    if (v.play !== void 0) {
-      const p = v.play;
-      if (!isObject2(p)) return err(`timetable.rounds.${key}.play must be an object`);
-      if (p.kind === "live") {
-        if (typeof p.readyUpMinutes !== "number" || !Number.isInteger(p.readyUpMinutes) || p.readyUpMinutes < 2 || p.readyUpMinutes > 30) return err(`timetable.rounds.${key}: readyUpMinutes must be 2-30`);
-        t.play = { kind: "live", readyUpMinutes: p.readyUpMinutes };
-      } else if (p.kind === "window") {
-        if (typeof p.durationMinutes !== "number" || !Number.isInteger(p.durationMinutes) || p.durationMinutes < 10 || p.durationMinutes > WINDOW_MAX) return err(`timetable.rounds.${key}: durationMinutes must be 10-${WINDOW_MAX}`);
-        t.play = { kind: "window", durationMinutes: p.durationMinutes };
-      } else return err(`timetable.rounds.${key}.play.kind must be live or window`);
-    }
-    out[key] = t;
-  }
-  return ok(out);
-}
-function sameRule(a, b) {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-function merged(a, b) {
-  return __spreadValues(__spreadValues({}, a), b);
-}
-function applyRoundTimings(bracket, blocks, timings) {
-  if (!timings || Object.keys(timings).length === 0) return blocks;
-  const steps = roundSteps(bracket);
-  const perStep = [];
-  let b = 0;
-  let first = 1;
-  for (let s = 1; s <= steps.length; s++) {
-    while (b < blocks.length - 1 && s > blocks[b].untilStep) {
-      first = blocks[b].untilStep + 1;
-      b++;
-    }
-    const start2 = s === first ? blocks[b].start : { kind: "after_previous", breakMinutes: 0 };
-    perStep.push({ origin: b, changed: false, block: __spreadProps(__spreadValues({}, blocks[b]), { untilStep: s, start: start2 }) });
-  }
-  let carried = {};
-  let carrying = false;
-  const namesSeen = [];
-  for (let s = 1; s <= steps.length; s++) {
-    const names = [];
-    for (const r of steps[s - 1]) for (const n of roundNamesOf(bracket, r.stage, r.round)) if (names.indexOf(n) === -1) names.push(n);
-    let here = carrying ? __spreadValues({}, carried) : {};
-    let touched = carrying;
-    for (const key of [`R${s}`].concat(names)) {
-      const t = timings[key];
-      if (!t) continue;
-      touched = true;
-      if (t.onward && t.play) {
-        carried = merged(carried, { play: t.play });
-        carrying = true;
-      }
-      const repeat = namesSeen.indexOf(key) !== -1;
-      here = merged(here, repeat ? t.play ? { play: t.play } : {} : t);
-    }
-    for (const n of names) if (namesSeen.indexOf(n) === -1) namesSeen.push(n);
-    if (!touched) continue;
-    const entry = perStep[s - 1];
-    const block = __spreadValues({}, entry.block);
-    if (here.play) {
-      const play = here.play.kind === "live" ? { kind: "live", readyUpMinutes: here.play.readyUpMinutes } : { kind: "window", durationMinutes: here.play.durationMinutes };
-      if (!sameRule(play, block.play)) {
-        block.play = play;
-        if (play.kind === "window") block.opening = "synchronized";
-        entry.changed = true;
-      }
-    }
-    if (s > 1 && here.startAt !== void 0) {
-      block.start = { kind: "at", at: here.startAt };
-      if (here.checkInMinutes !== void 0) block.checkInMinutes = here.checkInMinutes;
-      else delete block.checkInMinutes;
-      entry.changed = true;
-    } else if (s > 1 && here.manualStart) {
-      block.start = { kind: "manual" };
-      entry.changed = true;
-    } else if (s > 1 && here.breakBefore !== void 0 && here.breakBefore > 0) {
-      block.start = { kind: "after_previous", breakMinutes: here.breakBefore };
-      entry.changed = true;
-    }
-    entry.block = block;
-  }
-  const out = [];
-  let last = null;
-  for (const entry of perStep) {
-    const joins = last !== null && last.origin === entry.origin && entry.block.start.kind === "after_previous" && entry.block.start.breakMinutes === 0 && sameRule(entry.block.play, out[out.length - 1].play) && entry.block.opening === out[out.length - 1].opening;
-    if (joins) {
-      out[out.length - 1] = __spreadProps(__spreadValues({}, out[out.length - 1]), { untilStep: entry.block.untilStep });
-    } else {
-      out.push(__spreadValues({}, entry.block));
-    }
-    last = entry;
-  }
-  return out;
-}
-
-// src/tournament/lifecycle.ts
-function fail(code, message) {
-  return err({ code, message });
-}
-function touch(t, now) {
-  return __spreadProps(__spreadValues({}, t), { updatedAt: now });
-}
-function withEvent(t, now, kind, fields = {}) {
-  return addEvent(t, __spreadValues({ at: now, kind }, fields));
-}
-function createTournament(id, organiser, input, inviteCode, now) {
-  const settings = validSettings(input, now, false);
-  if (!settings.ok) return fail(INVALID_ARGUMENT, settings.error);
-  const t = __spreadProps(__spreadValues({}, settings.value), {
-    id,
-    schema: 1,
-    modId: TOURNAMENT_MOD_ID,
-    organiserId: organiser.id,
-    organiserName: organiser.name,
-    coOrganiserIds: [],
-    inviteCode,
-    status: "draft",
-    registrationClosed: false,
-    entrants: [],
-    waitlist: [],
-    dropped: [],
-    events: [],
-    createdAt: now,
-    updatedAt: now
-  });
-  const fits = checkTimetable(t);
-  if (!fits.ok) return fits;
-  return ok(withEvent(t, now, "created"));
-}
-function sampleBracket(t, players) {
-  const ids = [];
-  for (let i = 0; i < players; i++) ids.push(`s${i}`);
-  const r = createBracket(t.format, ids, fittedFormatOptions(t.format, t.formatOptions, players), 1);
-  return r.ok ? r.value : null;
-}
-function fittedFormatOptions(format, options, players) {
-  var _a;
-  const out = __spreadValues({}, options);
-  if (format === "swiss" && out.swissRounds !== void 0) out.swissRounds = Math.max(1, Math.min(out.swissRounds, players - 1));
-  if (format === "round_robin") {
-    let size = Math.max(2, (_a = out.groupSize) != null ? _a : players);
-    while (size < players && splitGroups(new Array(players).fill("x"), size).some((g) => g.length < 2)) size++;
-    out.groupSize = Math.min(size, players);
-  }
-  return out;
-}
-function scheduleFor(t, bracket) {
-  const steps = roundSteps(bracket).length;
-  let blocks;
-  if (t.timetable.kind === "preset") {
-    const o = t.timetable.options;
-    blocks = presetSchedule(bracket, t.timetable.preset, o).map((b) => {
-      var _a, _b, _c;
-      return __spreadProps(__spreadValues({}, b), {
-        seriesReadyUpMinutes: (_a = o.seriesReadyUpMinutes) != null ? _a : b.seriesReadyUpMinutes,
-        unplayed: {
-          fallbackAfterHours: (_b = o.fallbackAfterHours) != null ? _b : b.unplayed.fallbackAfterHours,
-          fallback: (_c = o.fallback) != null ? _c : b.unplayed.fallback
-        }
-      });
-    });
-    blocks = applyRoundTimings(bracket, blocks, t.timetable.rounds);
-  } else {
-    blocks = [];
-    for (const b of t.timetable.blocks) {
-      blocks.push(__spreadValues({}, b));
-      if (b.untilStep >= steps) break;
-    }
-  }
-  if (blocks.length > 0) blocks[blocks.length - 1] = __spreadProps(__spreadValues({}, blocks[blocks.length - 1]), { untilStep: steps });
-  for (let i = 0; i < blocks.length - 1; i++) blocks[i] = __spreadProps(__spreadValues({}, blocks[i]), { untilStep: Math.min(blocks[i].untilStep, steps) });
-  return blocks;
-}
-function checkTimetable(t) {
-  for (const n of [2, t.maxPlayers]) {
-    const bracket = sampleBracket(t, n);
-    if (!bracket) return fail(INVALID_ARGUMENT, `The format options don't work with ${n} players`);
-    const schedule = scheduleFor(t, bracket);
-    const valid = validateSchedule(bracket, schedule);
-    if (!valid.ok) return fail(INVALID_ARGUMENT, `timetable: ${valid.error.message}`);
-    const timed = timedRoundsFit(t, schedule);
-    if (!timed.ok) return timed;
-  }
-  return ok(true);
-}
-function timedRoundsFit(t, schedule) {
-  let previous = t.startsAt;
-  for (const b of schedule) {
-    if (b.start.kind !== "at") continue;
-    if (b.start.at < t.startsAt) return fail(INVALID_ARGUMENT, "A round set to continue at a date and time must be after the tournament starts");
-    if (b.checkInMinutes && b.start.at - b.checkInMinutes * MINUTE_MS < t.startsAt) {
-      return fail(INVALID_ARGUMENT, "A round's check-in can't open before the tournament starts");
-    }
-    if (b.start.at < previous) return fail(INVALID_ARGUMENT, "Rounds set to continue at a date and time must be in round order");
-    previous = b.start.at;
-  }
-  return ok(true);
-}
-function managerOnly(t, userId) {
-  if (!isManager(t, userId)) return fail(PERMISSION_DENIED, "Only the organisers can do that");
-  return ok(true);
-}
-function organiserOnly(t, userId) {
-  if (t.organiserId !== userId) return fail(PERMISSION_DENIED, "Only the organiser can do that");
-  return ok(true);
-}
-function notOver(t) {
-  if (t.status === "finished" || t.status === "cancelled") return fail(FAILED_PRECONDITION, `The tournament is ${t.status}`);
-  return ok(true);
-}
-function updateSettings(t, userId, input, now) {
-  const allowed = organiserOnly(t, userId);
-  if (!allowed.ok) return allowed;
-  const over = notOver(t);
-  if (!over.ok) return over;
-  const settings = validSettings(input, now, true);
-  if (!settings.ok) return fail(INVALID_ARGUMENT, settings.error);
-  const fields = settings.value;
-  if (t.status === "running") {
-    const locked = Object.keys(fields).filter((k) => ["name", "description", "rounds"].indexOf(k) === -1);
-    if (locked.length > 0) return fail(FAILED_PRECONDITION, `Can't change ${locked.join(", ")} after the start`);
-  }
-  if (fields.maxPlayers !== void 0 && fields.maxPlayers < t.entrants.length) {
-    return fail(FAILED_PRECONDITION, `${t.entrants.length} players have already joined`);
-  }
-  let next = __spreadValues(__spreadValues({}, t), fields);
-  if (t.status !== "running") {
-    const fits = checkTimetable(next);
-    if (!fits.ok) return fits;
-  }
-  if (t.status === "running" && fields.rounds && next.bracket) {
-    let bracket = next.bracket;
-    for (const step of roundSteps(bracket)) {
-      for (const r of step) {
-        const changed2 = setRoundBestOf(bracket, r.stage, r.round, roundSettingsFor(next, r.stage, r.round).bestOf);
-        if (changed2.ok) bracket = changed2.value;
-      }
-    }
-    next = __spreadProps(__spreadValues({}, next), { bracket });
-  }
-  return ok(touch(withEvent(next, now, "settings_changed"), now));
-}
-function openRegistration(t, userId, now) {
-  const allowed = organiserOnly(t, userId);
-  if (!allowed.ok) return allowed;
-  if (t.status !== "draft") return fail(FAILED_PRECONDITION, "Registration is already open");
-  if (t.startsAt <= now) return fail(FAILED_PRECONDITION, "The start time has passed; move it first");
-  return ok(touch(withEvent(__spreadProps(__spreadValues({}, t), { status: "registration" }), now, "registration_opened"), now));
-}
-function setRegistrationClosed(t, userId, closed, now) {
-  const allowed = organiserOnly(t, userId);
-  if (!allowed.ok) return allowed;
-  if (t.status !== "registration") return fail(FAILED_PRECONDITION, "Registration is not open");
-  return ok(touch(withEvent(__spreadProps(__spreadValues({}, t), { registrationClosed: closed }), now, closed ? "registration_closed" : "registration_reopened"), now));
-}
-function joinTournament(t, user, now) {
-  if (t.status !== "registration" || t.registrationClosed) return fail(FAILED_PRECONDITION, "Registration is closed");
-  const role = roleOf(t, user.id);
-  if (role === "entrant" || role === "waitlist" || t.entrants.some((e) => e.userId === user.id)) {
-    return fail(FAILED_PRECONDITION, "You have already joined");
-  }
-  const entrant = { userId: user.id, name: user.name, joinedAt: now };
-  if (t.entrants.length < t.maxPlayers) {
-    return ok(touch(withEvent(__spreadProps(__spreadValues({}, t), { entrants: t.entrants.concat([entrant]) }), now, "joined", { userId: user.id }), now));
-  }
-  return ok(touch(withEvent(__spreadProps(__spreadValues({}, t), { waitlist: t.waitlist.concat([entrant]) }), now, "waitlisted", { userId: user.id }), now));
-}
-function leaveTournament(t, userId, now) {
-  const over = notOver(t);
-  if (!over.ok) return over;
-  if (t.waitlist.some((e) => e.userId === userId)) {
-    return ok(touch(withEvent(__spreadProps(__spreadValues({}, t), { waitlist: t.waitlist.filter((e) => e.userId !== userId) }), now, "left", { userId }), now));
-  }
-  if (!t.entrants.some((e) => e.userId === userId)) return fail(FAILED_PRECONDITION, "You are not in this tournament");
-  if (t.status === "running") {
-    if (t.dropped.indexOf(userId) !== -1) return fail(FAILED_PRECONDITION, "You have already left");
-    return ok(touch(withEvent(__spreadProps(__spreadValues({}, t), { dropped: t.dropped.concat([userId]) }), now, "dropped", { userId }), now));
-  }
-  return ok(touch(withEvent(__spreadProps(__spreadValues({}, t), { entrants: t.entrants.filter((e) => e.userId !== userId) }), now, "left", { userId }), now));
-}
-function removePlayer(t, managerId, userId, now) {
-  const allowed = managerOnly(t, managerId);
-  if (!allowed.ok) return allowed;
-  const r = leaveTournament(t, userId, now);
-  if (!r.ok) return r;
-  return ok(withEvent(r.value, now, "removed_by_organiser", { userId, by: managerId }));
-}
-function checkInEntrant(t, userId, now) {
-  if (t.status === "running") return checkInToRound(t, userId, now);
-  if (t.status !== "check_in") return fail(FAILED_PRECONDITION, "Check-in is not open");
-  const index = t.entrants.findIndex((e) => e.userId === userId);
-  if (index === -1) return fail(FAILED_PRECONDITION, "You are not in this tournament");
-  if (t.entrants[index].checkedInAt !== void 0) return ok(t);
-  const entrants = t.entrants.slice();
-  entrants[index] = __spreadProps(__spreadValues({}, entrants[index]), { checkedInAt: now });
-  return ok(touch(withEvent(__spreadProps(__spreadValues({}, t), { entrants }), now, "checked_in", { userId }), now));
-}
-function stillIn(t, userId) {
-  if (!t.bracket || t.bracket.seeds.indexOf(userId) === -1 || t.dropped.indexOf(userId) !== -1) return false;
-  if (t.format !== "single_elim" && t.format !== "double_elim") return true;
-  return !finalPlacements(t.bracket, t.dropped).some((p) => p.id === userId);
-}
-function checkInToRound(t, userId, now) {
-  if (!t.clock) return fail(FAILED_PRECONDITION, "Check-in is not open");
-  if (!stillIn(t, userId)) return fail(FAILED_PRECONDITION, "You are no longer in this tournament");
-  const r = checkInToRounds(t.clock, userId);
-  if (!r.ok) return fail(FAILED_PRECONDITION, "Check-in is not open");
-  if (JSON.stringify(r.value.blocks) === JSON.stringify(t.clock.blocks)) return ok(t);
-  return ok(touch(withEvent(__spreadProps(__spreadValues({}, t), { clock: r.value }), now, "round_checked_in", { userId }), now));
-}
-function promote(t, managerId, userId, now) {
-  const allowed = managerOnly(t, managerId);
-  if (!allowed.ok) return allowed;
-  if (t.status !== "registration" && t.status !== "check_in" && t.status !== "draft") return fail(FAILED_PRECONDITION, "The tournament has started");
-  const waiting = t.waitlist.find((e) => e.userId === userId);
-  if (!waiting) return fail(NOT_FOUND, "That player is not on the waitlist");
-  if (t.entrants.length >= t.maxPlayers) return fail(FAILED_PRECONDITION, "The tournament is full; raise the player limit first");
-  const promoted = t.status === "check_in" ? __spreadProps(__spreadValues({}, waiting), { checkedInAt: now }) : waiting;
-  return ok(
-    touch(
-      withEvent(__spreadProps(__spreadValues({}, t), { entrants: t.entrants.concat([promoted]), waitlist: t.waitlist.filter((e) => e.userId !== userId) }), now, "promoted", { userId }),
-      now
-    )
-  );
-}
-function setCoOrganisers(t, userId, ids, now) {
-  const allowed = organiserOnly(t, userId);
-  if (!allowed.ok) return allowed;
-  const unique = ids.filter((id, i) => ids.indexOf(id) === i && id !== t.organiserId);
-  if (unique.length > CO_ORGANISERS_MAX) return fail(INVALID_ARGUMENT, `At most ${CO_ORGANISERS_MAX} co-organisers`);
-  const names = {};
-  for (const id of unique) if (t.coOrganiserNames && t.coOrganiserNames[id]) names[id] = t.coOrganiserNames[id];
-  return ok(touch(withEvent(__spreadProps(__spreadValues({}, t), { coOrganiserIds: unique, coOrganiserNames: names }), now, "co_organisers_set"), now));
-}
-function setNotice(t, userId, text, now) {
-  const allowed = managerOnly(t, userId);
-  if (!allowed.ok) return allowed;
-  const over = notOver(t);
-  if (!over.ok) return over;
-  const notice = text.trim();
-  if (notice.length > NOTICE_MAX) return fail(INVALID_ARGUMENT, `The notice can be at most ${NOTICE_MAX} characters`);
-  const next = __spreadProps(__spreadValues({}, t), { notice: notice || void 0 });
-  if (!notice) delete next.notice;
-  return ok(touch(withEvent(next, now, "notice_set", { by: userId }), now));
-}
-function setCoOrganiserCode(t, userId, code, now) {
-  const allowed = organiserOnly(t, userId);
-  if (!allowed.ok) return allowed;
-  const over = notOver(t);
-  if (!over.ok) return over;
-  return ok(touch(__spreadProps(__spreadValues({}, t), { coOrganiserCode: code }), now));
-}
-function joinAsCoOrganiser(t, user, code, now) {
-  var _a;
-  const over = notOver(t);
-  if (!over.ok) return over;
-  if (!t.coOrganiserCode || t.coOrganiserCode !== code.toUpperCase()) return fail(NOT_FOUND, "That code is no longer valid");
-  if (t.organiserId === user.id) return fail(FAILED_PRECONDITION, "You already run this tournament");
-  if (t.coOrganiserIds.indexOf(user.id) !== -1) return ok(t);
-  if (t.coOrganiserIds.length >= CO_ORGANISERS_MAX) return fail(FAILED_PRECONDITION, `It already has ${CO_ORGANISERS_MAX} co-organisers`);
-  const names = __spreadProps(__spreadValues({}, (_a = t.coOrganiserNames) != null ? _a : {}), { [user.id]: user.name });
-  const next = __spreadProps(__spreadValues({}, t), { coOrganiserIds: t.coOrganiserIds.concat([user.id]), coOrganiserNames: names });
-  return ok(touch(withEvent(next, now, "co_organiser_joined", { userId: user.id }), now));
-}
-function setManualSeeding(t, userId, order, now) {
-  const allowed = organiserOnly(t, userId);
-  if (!allowed.ok) return allowed;
-  if (t.status === "running" || t.status === "finished" || t.status === "cancelled") return fail(FAILED_PRECONDITION, "Seeding is locked once the tournament starts");
-  const known = new Set(t.entrants.map((e) => e.userId));
-  if (order.some((id) => !known.has(id)) || new Set(order).size !== order.length) {
-    return fail(INVALID_ARGUMENT, "The seeding must list entrants, each once");
-  }
-  return ok(touch(withEvent(__spreadProps(__spreadValues({}, t), { seeding: __spreadProps(__spreadValues({}, t.seeding), { kind: "manual", order }) }), now, "seeding_set"), now));
-}
-function cancel(t, userId, now, reason = "organiser") {
-  const allowed = organiserOnly(t, userId);
-  if (!allowed.ok) return allowed;
-  const over = notOver(t);
-  if (!over.ok) return over;
-  return ok(touch(withEvent(__spreadProps(__spreadValues({}, t), { status: "cancelled", finishedAt: now }), now, "cancelled", { reason }), now));
-}
-function closeByModerator(t, reason, now) {
-  const over = notOver(t);
-  if (!over.ok) return over;
-  return ok(touch(withEvent(__spreadProps(__spreadValues({}, t), { status: "cancelled", finishedAt: now }), now, "cancelled", { reason: "moderator", message: reason.slice(0, 200) }), now));
-}
-function start(t, now, ratingsFor, rng, play = true) {
-  var _a, _b;
-  if (t.status !== "registration" && t.status !== "check_in") return fail(FAILED_PRECONDITION, "The tournament cannot start from here");
-  const checkedIn = t.checkInMinutes === null || t.status !== "check_in" ? t.entrants : t.entrants.filter((e) => e.checkedInAt !== void 0);
-  const noShows = t.entrants.filter((e) => checkedIn.indexOf(e) === -1).map((e) => e.userId);
-  let next = __spreadProps(__spreadValues({}, t), { entrants: checkedIn });
-  if (noShows.length > 0) next = withEvent(next, now, "no_shows_removed", { userIds: noShows });
-  if (checkedIn.length < 2) {
-    return ok(touch(withEvent(__spreadProps(__spreadValues({}, next), { status: "cancelled", finishedAt: now }), now, "cancelled", { reason: "not_enough_players" }), now));
-  }
-  const board = (_a = t.seeding.board) != null ? _a : `ranked:${t.rounds.defaults.ruleset}`;
-  const ratings = t.seeding.kind === "rating" ? ratingsFor(checkedIn.map((e) => e.userId), board) : {};
-  const rated = checkedIn.map((e) => {
-    var _a2;
-    return __spreadProps(__spreadValues({}, e), { rating: (_a2 = ratings[e.userId]) != null ? _a2 : null });
-  });
-  let order;
-  if (t.seeding.kind === "manual") {
-    const placed = ((_b = t.seeding.order) != null ? _b : []).filter((id) => rated.some((e) => e.userId === id));
-    order = placed.concat(rated.map((e) => e.userId).filter((id) => placed.indexOf(id) === -1));
-  }
-  const seeded = seedEntrants(
-    rated.map((e) => ({ id: e.userId, rating: e.rating })),
-    t.seeding.kind,
-    { rng, order }
-  );
-  if (!seeded.ok) return fail(INVALID_ARGUMENT, seeded.error.message);
-  const formatOptions = fittedFormatOptions(t.format, t.formatOptions, seeded.value.length);
-  const built = createBracket(t.format, seeded.value, formatOptions, t.rounds.defaults.bestOf);
-  if (!built.ok) return fail(INVALID_ARGUMENT, built.error.message);
-  let bracket = built.value;
-  for (const step of roundSteps(bracket)) {
-    for (const r of step) {
-      const changed2 = setRoundBestOf(bracket, r.stage, r.round, roundSettingsFor(t, r.stage, r.round, bracket).bestOf);
-      if (changed2.ok) bracket = changed2.value;
-    }
-  }
-  const schedule = scheduleFor(__spreadProps(__spreadValues({}, t), { formatOptions }), bracket);
-  const valid = validateSchedule(bracket, schedule);
-  if (!valid.ok) return fail(INVALID_ARGUMENT, `timetable: ${valid.error.message}`);
-  next = __spreadProps(__spreadValues({}, next), {
-    entrants: rated,
-    formatOptions,
-    status: "running",
-    registrationClosed: true,
-    startedAt: now,
-    bracket,
-    schedule,
-    clock: newTimetable(now, schedule)
-  });
-  next = withEvent(next, now, "started", { players: seeded.value.length });
-  return ok(touch(play ? advanceRunning(next, now) : next, now));
-}
-function tickOnce(t, now) {
-  if (!t.bracket || !t.schedule || !t.clock) return t;
-  const out = tickTimetable({
-    bracket: t.bracket,
-    schedule: t.schedule,
-    state: t.clock,
-    now,
-    dropped: t.dropped,
-    bestOfFor: (stage, round) => roundSettingsFor(t, stage, round).bestOf
-  });
-  let next = __spreadProps(__spreadValues({}, t), { bracket: out.bracket, clock: out.state, nextWakeAt: out.nextWakeAt });
-  for (const e of out.events) {
-    const _a = e, { kind } = _a, fields = __objRest(_a, ["kind"]);
-    next = withEvent(next, now, kind, fields);
-  }
-  if (out.state.finishedAt !== void 0 && next.status === "running") {
-    next = withEvent(__spreadProps(__spreadValues({}, next), { status: "finished", finishedAt: now, nextWakeAt: null }), now, "tournament_finished");
-  }
-  return next;
-}
-function botsAct(t, now) {
-  if (!t.bracket || !t.clock) return null;
-  let clock = t.clock;
-  let bracket = t.bracket;
-  let acted = false;
-  const resolved = resolveBracket(bracket, t.dropped);
-  for (const matchId of Object.keys(clock.matches)) {
-    const m = resolved.byId[matchId];
-    const c = clock.matches[matchId];
-    if (!m || typeof m.players[0] !== "string" || typeof m.players[1] !== "string") continue;
-    const pair = [m.players[0], m.players[1]];
-    const bots = [isFakeEntrant(pair[0]), isFakeEntrant(pair[1])];
-    if (!bots[0] && !bots[1]) continue;
-    if (c.phase === "ready_up") {
-      for (const side of [0, 1]) {
-        if (!bots[side] || c.ready[side]) continue;
-        const r = setReady(clock, matchId, side, true, now);
-        if (r.ok) {
-          clock = r.value;
-          acted = true;
-        }
-      }
-    } else if (c.phase === "in_game") {
-      const coin = (matchId.length * 7 + m.def.games.length * 13 + now) % 2 === 0 ? 0 : 1;
-      const winner = bots[0] && bots[1] ? coin : bots[0] ? 1 : 0;
-      const r = recordGame(bracket, matchId, winner, t.dropped);
-      if (r.ok) {
-        bracket = r.value;
-        acted = true;
-      }
-    }
-  }
-  return acted ? __spreadProps(__spreadValues({}, t), { bracket, clock }) : null;
-}
-function advanceRunning(t, now) {
-  let next = tickOnce(t, now);
-  for (let i = 0; i < 1e3 && next.status === "running"; i++) {
-    const acted = botsAct(next, now);
-    if (!acted) break;
-    next = tickOnce(acted, now);
-  }
-  return next;
-}
-function wakeAt(t) {
-  var _a;
-  if (lobbiesToClose(t).length > 0) return t.updatedAt;
-  if (t.status === "registration") {
-    const checkInAt = t.checkInMinutes === null ? null : t.startsAt - t.checkInMinutes * MINUTE_MS;
-    return checkInAt !== null && checkInAt < t.startsAt ? checkInAt : t.startsAt;
-  }
-  if (t.status === "check_in") return t.startsAt;
-  if (t.status === "running") return (_a = t.nextWakeAt) != null ? _a : null;
-  return null;
-}
-function advance(t, now, ratingsFor, rng) {
-  let next = t;
-  if (next.status === "registration" && next.checkInMinutes !== null && now >= next.startsAt - next.checkInMinutes * MINUTE_MS && now < next.startsAt) {
-    next = touch(withEvent(__spreadProps(__spreadValues({}, next), { status: "check_in", registrationClosed: true }), now, "check_in_opened"), now);
-  }
-  if ((next.status === "registration" || next.status === "check_in") && now >= next.startsAt) {
-    const started = start(next, now, ratingsFor, rng);
-    next = started.ok ? started.value : touch(withEvent(__spreadProps(__spreadValues({}, next), { status: "cancelled", finishedAt: now }), now, "cancelled", { reason: "start_failed", message: started.error.message }), now);
-  } else if (next.status === "running") {
-    const wake = next.nextWakeAt;
-    if (wake !== null && wake !== void 0 && wake <= now) next = touch(advanceRunning(next, now), now);
-  }
-  return next === t ? null : next;
-}
-function settleTimetable(t, now) {
-  return t.status === "running" ? touch(advanceRunning(t, now), now) : t;
-}
-
-// src/tournament/matches.ts
-function matchFail(code, message) {
-  return err({ code, message });
-}
-function engineFail(e) {
-  const code = e.code === "unknown_match" ? NOT_FOUND : e.code === "invalid" ? INVALID_ARGUMENT : FAILED_PRECONDITION;
-  return matchFail(code, e.message);
-}
-function isRunning(t) {
-  return t.status === "running" && !!t.bracket && !!t.schedule && !!t.clock;
-}
-function pairOf(m) {
-  const [a, b] = m.players;
-  return typeof a === "string" && typeof b === "string" ? [a, b] : null;
-}
-function currentMatchOf(t, userId) {
-  if (!isRunning(t)) return null;
-  const resolved = resolveBracket(t.bracket, t.dropped);
-  for (const id of Object.keys(t.clock.matches)) {
-    const c = t.clock.matches[id];
-    if (c.phase !== "ready_up" && c.phase !== "in_game") continue;
-    const pair = pairOf(resolved.byId[id]);
-    if (pair && pair.indexOf(userId) !== -1) return id;
-  }
-  return null;
-}
-function readyUp(t, userId, matchId, ready2, now) {
-  if (!isRunning(t)) return matchFail(FAILED_PRECONDITION, "The tournament is not running");
-  if (t.clock.pausedSince !== void 0) return matchFail(FAILED_PRECONDITION, "The tournament is paused");
-  const id = matchId != null ? matchId : currentMatchOf(t, userId);
-  if (!id) return matchFail(FAILED_PRECONDITION, "You have no match to ready up for");
-  const m = resolveBracket(t.bracket, t.dropped).byId[id];
-  const pair = m ? pairOf(m) : null;
-  if (!pair || pair.indexOf(userId) === -1) return matchFail(PERMISSION_DENIED, "That is not your match");
-  const clock = t.clock.matches[id];
-  if (!clock || clock.phase !== "ready_up") return matchFail(FAILED_PRECONDITION, "That match is not waiting for ready-up");
-  const side = pair.indexOf(userId);
-  const r = setReady(t.clock, id, side, ready2, now);
-  if (!r.ok) return engineFail(r.error);
-  return ok(settleTimetable(touch(__spreadProps(__spreadValues({}, t), { clock: r.value }), now), now));
-}
-function lobbiesNeeded(t) {
-  if (!isRunning(t)) return [];
-  const resolved = resolveBracket(t.bracket, t.dropped);
-  const out = [];
-  for (const id of Object.keys(t.clock.matches)) {
-    const c = t.clock.matches[id];
-    if (c.phase !== "in_game" || c.handoff === void 0) continue;
-    const lobby = t.lobbies ? t.lobbies[id] : void 0;
-    if (lobby && lobby.handoff === c.handoff) continue;
-    const m = resolved.byId[id];
-    const pair = m ? pairOf(m) : null;
-    if (!pair) continue;
-    out.push({
-      matchId: id,
-      game: m.def.games.length + 1,
-      handoff: c.handoff,
-      players: pair,
-      settings: roundSettingsFor(t, m.def.stage, m.def.round),
-      stage: m.def.stage,
-      round: m.def.round
-    });
-  }
-  return out;
-}
-function claimLobby(t, need, code, now) {
-  var _a;
-  if (!isRunning(t)) return matchFail(FAILED_PRECONDITION, "The tournament is not running");
-  const c = t.clock.matches[need.matchId];
-  if (!c || c.phase !== "in_game" || c.handoff !== need.handoff) return matchFail(FAILED_PRECONDITION, "The game is no longer waiting for a lobby");
-  const existing = t.lobbies ? t.lobbies[need.matchId] : void 0;
-  if (existing && existing.handoff === need.handoff) return matchFail(FAILED_PRECONDITION, "Already claimed");
-  const lobby = { code, game: need.game, handoff: need.handoff, status: "creating", createdAt: now };
-  return ok(touch(__spreadProps(__spreadValues({}, t), { lobbies: __spreadProps(__spreadValues({}, (_a = t.lobbies) != null ? _a : {}), { [need.matchId]: lobby }) }), now));
-}
-function setLobby(t, matchId, patch) {
-  var _a;
-  const lobbies = (_a = t.lobbies) != null ? _a : {};
-  if (!lobbies[matchId]) return t;
-  return __spreadProps(__spreadValues({}, t), { lobbies: __spreadProps(__spreadValues({}, lobbies), { [matchId]: __spreadValues(__spreadValues({}, lobbies[matchId]), patch) }) });
-}
-function winsOf(t, matchId) {
-  const m = t.bracket ? resolveBracket(t.bracket, t.dropped).byId[matchId] : void 0;
-  return m ? m.wins : [0, 0];
-}
-function lobbyOpened(t, matchId, handoff, now) {
-  const lobby = t.lobbies ? t.lobbies[matchId] : void 0;
-  if (!lobby || lobby.handoff !== handoff) return matchFail(FAILED_PRECONDITION, "Not this lobby");
-  const next = withEvent(setLobby(t, matchId, { status: "open" }), now, "lobby_opened", { matchId, code: lobby.code, game: lobby.game, wins: winsOf(t, matchId) });
-  return ok(touch(next, now));
-}
-function lobbyReused(t, need, now) {
-  if (!isRunning(t)) return matchFail(FAILED_PRECONDITION, "The tournament is not running");
-  const c = t.clock.matches[need.matchId];
-  const lobby = t.lobbies ? t.lobbies[need.matchId] : void 0;
-  if (!c || c.phase !== "in_game" || c.handoff !== need.handoff) return matchFail(FAILED_PRECONDITION, "The game is no longer waiting for a lobby");
-  if (!lobby || lobby.status !== "open" || lobby.handoff === need.handoff) return matchFail(FAILED_PRECONDITION, "No lobby to reuse");
-  const next = withEvent(setLobby(t, need.matchId, { handoff: need.handoff, game: need.game }), now, "lobby_opened", {
-    matchId: need.matchId,
-    code: lobby.code,
-    game: need.game,
-    wins: winsOf(t, need.matchId),
-    reused: true
-  });
-  return ok(touch(next, now));
-}
-function outcomeFromRun(run, pair) {
-  if (run.status === "disputed" || run.status === "contested") return "dispute";
-  if (run.status === "abandoned" || run.status === "restarted") return "none";
-  const place = (id) => {
-    const p = run.placements.find((x) => x.playerId === id);
-    return p ? p.place : null;
-  };
-  const a = place(pair[0]);
-  const b = place(pair[1]);
-  if (a === null && b === null) return "none";
-  if (a === null) return 1;
-  if (b === null) return 0;
-  if (a === b) return "draw";
-  return a < b ? 0 : 1;
-}
-function gameEnded(t, ref, run, now) {
-  if (!isRunning(t) || run.status === "restarted") return null;
-  const c = t.clock.matches[ref.matchId];
-  const lobby = t.lobbies ? t.lobbies[ref.matchId] : void 0;
-  if (!lobby || lobby.code !== run.code || lobby.status !== "open") return null;
-  if (!c || c.phase !== "in_game" || c.handoff !== lobby.handoff) return null;
-  const m = resolveBracket(t.bracket, t.dropped).byId[ref.matchId];
-  const pair = m ? pairOf(m) : null;
-  if (!pair) return null;
-  const outcome = outcomeFromRun(run, pair);
-  const fields = { matchId: ref.matchId, game: lobby.game, runId: run.runId };
-  if (outcome === "dispute") {
-    const next2 = withEvent(setLobby(t, ref.matchId, { status: "disputed", runId: run.runId }), now, "result_disputed", __spreadProps(__spreadValues({}, fields), { status: run.status }));
-    return ok(touch(next2, now));
-  }
-  if (outcome === "none") {
-    const reopened = reopenReadyUp(t.clock, ref.matchId, now, seriesMinutesFor(t, ref.matchId));
-    if (!reopened.ok) return engineFail(reopened.error);
-    const next2 = withEvent(setLobby(__spreadProps(__spreadValues({}, t), { clock: reopened.value }), ref.matchId, { runId: run.runId }), now, "game_abandoned", fields);
-    return ok(settleTimetable(touch(next2, now), now));
-  }
-  const recorded = recordGame(t.bracket, ref.matchId, outcome, t.dropped);
-  if (!recorded.ok) return engineFail(recorded.error);
-  const winner = outcome === "draw" ? null : pair[outcome];
-  const next = withEvent(setLobby(__spreadProps(__spreadValues({}, t), { bracket: recorded.value }), ref.matchId, { runId: run.runId }), now, "game_recorded", __spreadProps(__spreadValues({}, fields), { winner, draw: outcome === "draw" }));
-  return ok(settleTimetable(touch(next, now), now));
-}
-function seriesMinutesFor(t, matchId) {
-  const DEFAULT_MINUTES = 3;
-  if (!t.bracket || !t.schedule) return DEFAULT_MINUTES;
-  const m = t.bracket.matches.find((x) => x.id === matchId);
-  const block = m ? blockOfRound(t.bracket, t.schedule, m.stage, m.round) : null;
-  return block ? block.seriesReadyUpMinutes : DEFAULT_MINUTES;
-}
-function lobbyLost(t, matchId, handoff, now) {
-  if (!isRunning(t)) return null;
-  const c = t.clock.matches[matchId];
-  const lobby = t.lobbies ? t.lobbies[matchId] : void 0;
-  if (!c || c.phase !== "in_game" || c.handoff !== handoff || !lobby || lobby.handoff !== handoff) return null;
-  if (lobby.status !== "open" && lobby.status !== "creating") return null;
-  const reopened = reopenReadyUp(t.clock, matchId, now, seriesMinutesFor(t, matchId));
-  if (!reopened.ok) return engineFail(reopened.error);
-  const next = withEvent(setLobby(__spreadProps(__spreadValues({}, t), { clock: reopened.value }), matchId, { status: "lost" }), now, "lobby_lost", { matchId, game: lobby.game });
-  return ok(settleTimetable(touch(next, now), now));
-}
-function lobbyClosed(t, matchId, code, now) {
-  const lobby = t.lobbies ? t.lobbies[matchId] : void 0;
-  if (!lobby || lobby.code !== code || lobby.status === "closed") return null;
-  return ok(touch(withEvent(setLobby(t, matchId, { status: "closed" }), now, "lobby_closed", { matchId, code }), now));
-}
-function requireManager(t, userId) {
-  return isManager(t, userId) ? null : matchFail(PERMISSION_DENIED, "Only the organisers can do that");
-}
-function setResult(t, userId, input, now) {
-  const refused = requireManager(t, userId);
-  if (refused) return refused;
-  if (!isRunning(t)) return matchFail(FAILED_PRECONDITION, "The tournament is not running");
-  const m = resolveBracket(t.bracket, t.dropped).byId[input.matchId];
-  if (!m) return matchFail(NOT_FOUND, "No such match");
-  const pair = pairOf(m);
-  if (!pair) return matchFail(FAILED_PRECONDITION, "Both players of that match are not known yet");
-  let side;
-  if (input.none) side = "none";
-  else if (input.draw) side = "draw";
-  else if (input.winner !== void 0 && pair.indexOf(input.winner) !== -1) side = pair.indexOf(input.winner);
-  else return matchFail(INVALID_ARGUMENT, "Give the winner (one of the two players), draw or none");
-  let bracket = t.bracket;
-  if (input.scope === "game") {
-    if (side === "none") return matchFail(INVALID_ARGUMENT, "A game has a winner or is a draw");
-    const r = recordGame(bracket, input.matchId, side, t.dropped);
-    if (!r.ok) return engineFail(r.error);
-    bracket = r.value;
-  } else {
-    const decision = { kind: "override", outcome: side };
-    const r = decideMatch(bracket, input.matchId, decision, { dropped: t.dropped, resetDownstream: input.resetDownstream });
-    if (!r.ok) {
-      if (r.error.code === "downstream_played") {
-        return matchFail(FAILED_PRECONDITION, `Later matches already have results: ${r.error.matchIds.join(", ")}. Send resetDownstream to clear them.`);
-      }
-      return engineFail(r.error);
-    }
-    bracket = r.value;
-  }
-  let next = __spreadProps(__spreadValues({}, t), { bracket });
-  const lobby = t.lobbies ? t.lobbies[input.matchId] : void 0;
-  if (lobby && lobby.status === "disputed") next = setLobby(next, input.matchId, { status: "open" });
-  next = withEvent(next, now, "result_set", { matchId: input.matchId, by: userId, scope: input.scope, winner: side === "none" || side === "draw" ? null : pair[side], draw: side === "draw", none: side === "none" });
-  return ok(settleTimetable(touch(next, now), now));
-}
-function clearResult(t, userId, matchId, resetDownstream, now) {
-  const refused = requireManager(t, userId);
-  if (refused) return refused;
-  if (!isRunning(t)) return matchFail(FAILED_PRECONDITION, "The tournament is not running");
-  const r = clearMatch(t.bracket, matchId, { dropped: t.dropped, resetDownstream });
-  if (!r.ok) {
-    if (r.error.code === "downstream_played") {
-      return matchFail(FAILED_PRECONDITION, `Later matches already have results: ${r.error.matchIds.join(", ")}. Send resetDownstream to clear them.`);
-    }
-    return engineFail(r.error);
-  }
-  const next = withEvent(__spreadProps(__spreadValues({}, t), { bracket: r.value }), now, "result_cleared", { matchId, by: userId });
-  return ok(settleTimetable(touch(next, now), now));
-}
-function extend(t, userId, matchId, minutes, now) {
-  const refused = requireManager(t, userId);
-  if (refused) return refused;
-  if (!isRunning(t)) return matchFail(FAILED_PRECONDITION, "The tournament is not running");
-  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 7 * 24 * 60) return matchFail(INVALID_ARGUMENT, "minutes must be 1 to 10080");
-  const r = extendMatch(t.clock, matchId, minutes, now);
-  if (!r.ok) return engineFail(r.error);
-  const next = withEvent(__spreadProps(__spreadValues({}, t), { clock: r.value }), now, "deadline_extended", { matchId, minutes, by: userId });
-  return ok(settleTimetable(touch(next, now), now));
-}
-function setPaused(t, userId, paused, now) {
-  const refused = requireManager(t, userId);
-  if (refused) return refused;
-  if (!isRunning(t)) return matchFail(FAILED_PRECONDITION, "The tournament is not running");
-  const r = paused ? pause(t.clock, now) : resume(t.clock, now);
-  if (!r.ok) return engineFail(r.error);
-  const next = withEvent(__spreadProps(__spreadValues({}, t), { clock: r.value }), now, paused ? "paused" : "resumed", { by: userId });
-  return ok(settleTimetable(touch(next, now), now));
-}
-function startNextRound(t, userId, now) {
-  const refused = requireManager(t, userId);
-  if (refused) return refused;
-  if (!isRunning(t)) return matchFail(FAILED_PRECONDITION, "The tournament is not running");
-  const block = t.clock.blocks.findIndex((b) => b.startedAt === void 0);
-  if (block === -1) return matchFail(FAILED_PRECONDITION, "Every round has started");
-  const r = startBlock(t.clock, block, now);
-  if (!r.ok) return engineFail(r.error);
-  const next = withEvent(__spreadProps(__spreadValues({}, t), { clock: r.value }), now, "round_started_early", { block, by: userId });
-  return ok(settleTimetable(touch(next, now), now));
-}
-function minutesLeft(deadline, now) {
-  return deadline === null ? null : Math.max(0, Math.ceil((deadline - now) / MINUTE_MS));
-}
-
-// src/tournament/view.ts
-var EVENTS_SHOWN = 50;
-function summaryOf(t) {
-  return {
-    id: t.id,
-    name: t.name,
-    format: t.format,
-    status: t.status,
-    visibility: t.visibility,
-    organiserName: t.organiserName,
-    players: t.entrants.length,
-    maxPlayers: t.maxPlayers,
-    waitlist: t.waitlist.length,
-    startsAt: t.startsAt,
-    checkInAt: t.checkInMinutes === null ? null : t.startsAt - t.checkInMinutes * MINUTE_MS,
-    gameMode: t.rounds.defaults.gameMode,
-    ruleset: t.rounds.defaults.ruleset,
-    registrationOpen: t.status === "registration" && !t.registrationClosed,
-    official: t.official === true,
-    requireRanked: t.requireRanked === true
-  };
-}
-function nextRoundCheckIn(t, viewerId) {
-  var _a;
-  if (!t.schedule || !t.clock) return null;
-  for (let i = 0; i < t.schedule.length; i++) {
-    const b = t.schedule[i];
-    const c = t.clock.blocks[i];
-    if (!c || b.start.kind !== "at" || !b.checkInMinutes || c.startedAt !== void 0 || c.startRequestedAt !== void 0) continue;
-    return {
-      block: i,
-      firstRound: i === 0 ? 1 : t.schedule[i - 1].untilStep + 1,
-      opensAt: b.start.at - b.checkInMinutes * MINUTE_MS,
-      startsAt: b.start.at,
-      open: c.checkInOpenedAt !== void 0,
-      checkedIn: ((_a = c.checkedIn) != null ? _a : []).indexOf(viewerId) !== -1
-    };
-  }
-  return null;
-}
-function nameMap(t) {
-  const names = {};
-  for (const e of t.entrants.concat(t.waitlist)) names[e.userId] = e.name;
-  return names;
-}
-function lobbyOf(t, matchId) {
-  const lobby = t.lobbies ? t.lobbies[matchId] : void 0;
-  if (!lobby || lobby.status !== "open" && lobby.status !== "disputed") return null;
-  return { code: lobby.code, game: lobby.game, status: lobby.status };
-}
-function tournamentView(t, viewerId, now) {
-  var _a, _b, _c, _d, _e, _f, _g, _h, _i;
-  const role = roleOf(t, viewerId);
-  const names = nameMap(t);
-  const ref = (p) => {
-    var _a2;
-    return p === void 0 ? "tbd" : p === null ? null : { id: p, name: (_a2 = names[p]) != null ? _a2 : "?" };
-  };
-  const seeds = t.bracket ? t.bracket.seeds : [];
-  let bracket = null;
-  let standings = null;
-  let places = null;
-  let you = null;
-  if (t.bracket) {
-    const resolved = resolveBracket(t.bracket, t.dropped);
-    const clock = t.clock ? t.clock.matches : {};
-    bracket = resolved.matches.map((m) => {
-      var _a2, _b2;
-      const c = clock[m.def.id];
-      const settings = roundSettingsFor(t, m.def.stage, m.def.round);
-      return {
-        id: m.def.id,
-        stage: m.def.stage,
-        round: m.def.round,
-        order: m.def.order,
-        group: (_a2 = m.def.group) != null ? _a2 : null,
-        players: [ref(m.players[0]), ref(m.players[1])],
-        status: m.status,
-        bestOf: m.def.bestOf,
-        wins: m.wins,
-        games: m.stale ? [] : m.def.games,
-        outcome: m.outcome ? { winner: m.outcome.winner, draw: m.outcome.draw, reason: m.outcome.reason } : null,
-        gameMode: settings.gameMode,
-        ruleset: settings.ruleset,
-        // The round's deck rule (locked deck + stake, or a ban-and-pick pool).
-        deck: (_b2 = settings.deck) != null ? _b2 : null,
-        clock: c ? { phase: c.phase, deadline: c.deadline, ready: c.ready, openedAt: c.openedAt } : null,
-        // The lobby for the current game (only seats its two players).
-        lobby: lobbyOf(t, m.def.id)
-      };
-    });
-    const tiebreakers = tiebreakersFor(t.bracket);
-    if (t.format === "swiss") standings = [computeStandings(seeds, resolved.matches, tiebreakers, t.dropped)];
-    if (t.format === "round_robin") {
-      const groups = splitGroups(seeds, (_a = t.bracket.options.groupSize) != null ? _a : seeds.length);
-      standings = groups.map(
-        (members, g) => computeStandings(
-          members,
-          resolved.matches.filter((m) => m.def.group === g + 1),
-          tiebreakers,
-          t.dropped
-        )
-      );
-    }
-    places = finalPlacements(t.bracket, t.dropped);
-    if (role === "entrant" || seeds.indexOf(viewerId) !== -1) {
-      const mine = resolved.matches.filter((m) => m.players[0] === viewerId || m.players[1] === viewerId);
-      const next = (_b = mine.find((m) => m.status === "ready" || m.status === "in_progress")) != null ? _b : mine.find((m) => m.status === "waiting");
-      const elimination = t.format === "single_elim" || t.format === "double_elim";
-      const out = elimination && t.status === "running" && places.some((p) => p.id === viewerId);
-      const dropped = t.dropped.indexOf(viewerId) !== -1;
-      you = { nextMatchId: next ? next.def.id : null, eliminated: out || dropped, dropped };
-      if (!you.eliminated && t.status === "running") you.roundCheckIn = nextRoundCheckIn(t, viewerId);
-    }
-  }
-  const manager = isManager(t, viewerId);
-  return {
-    serverNow: now,
-    role,
-    summary: summaryOf(t),
-    description: t.description,
-    organiserId: t.organiserId,
-    coOrganiserIds: t.coOrganiserIds,
-    notice: (_c = t.notice) != null ? _c : null,
-    coOrganisers: t.coOrganiserIds.map((id) => ({ id, name: t.coOrganiserNames && t.coOrganiserNames[id] || "?" })),
-    // Only the organiser shares it.
-    coOrganiserCode: t.organiserId === viewerId ? (_d = t.coOrganiserCode) != null ? _d : null : void 0,
-    inviteCode: manager ? t.inviteCode : void 0,
-    formatOptions: t.formatOptions,
-    // The saved manual order goes to the organisers (their seeding editor).
-    seeding: { kind: t.seeding.kind, board: (_e = t.seeding.board) != null ? _e : `ranked:${t.rounds.defaults.ruleset}`, order: isManager(t, viewerId) ? (_f = t.seeding.order) != null ? _f : null : void 0 },
-    rounds: t.rounds,
-    timetable: t.timetable,
-    schedule: (_g = t.schedule) != null ? _g : null,
-    blocks: t.clock ? t.clock.blocks : null,
-    paused: t.clock ? t.clock.pausedSince !== void 0 : false,
-    entrants: t.entrants.map((e) => {
-      var _a2;
-      return {
-        id: e.userId,
-        name: e.name,
-        seed: seeds.indexOf(e.userId) === -1 ? null : seeds.indexOf(e.userId) + 1,
-        checkedIn: e.checkedInAt !== void 0,
-        dropped: t.dropped.indexOf(e.userId) !== -1,
-        rating: manager ? (_a2 = e.rating) != null ? _a2 : null : void 0
-      };
-    }),
-    waitlist: t.waitlist.map((e) => ({ id: e.userId, name: e.name })),
-    bracket,
-    standings,
-    placements: places,
-    you,
-    events: t.events.slice(-EVENTS_SHOWN),
-    startedAt: (_h = t.startedAt) != null ? _h : null,
-    finishedAt: (_i = t.finishedAt) != null ? _i : null
-  };
-}
-
-// src/tournament/storage.ts
-var TOURNAMENTS = "tournaments";
-var TOURNAMENT_INDEX = "tournament_index";
-var TOURNAMENT_CODES = "tournament_codes";
-var TOURNAMENT_COORG_CODES = "tournament_coorg_codes";
-var TOURNAMENT_DUE = "tournament_due";
-var TOURNAMENT_MINE = "tournament_mine";
-var MINE_KEY = "list";
-var MINE_MAX = 100;
-var SAVE_ATTEMPTS = 4;
-function readTournament(nk, id) {
-  var _a;
-  const objects = nk.storageRead([{ collection: TOURNAMENTS, key: id, userId: SYSTEM_USER_ID }]);
-  if (objects.length === 0) return null;
-  return { t: objects[0].value, version: (_a = objects[0].version) != null ? _a : "" };
-}
-function tournamentMemberIds(t) {
-  if (!t) return [];
-  const ids = [t.organiserId].concat(t.coOrganiserIds, t.entrants.map((e) => e.userId), t.waitlist.map((e) => e.userId));
-  return ids.filter((id, i) => ids.indexOf(id) === i && !isFakeEntrant(id));
-}
-function readMine(nk, userIds) {
-  const out = {};
-  for (const id of userIds) out[id] = { ids: [], version: void 0 };
-  if (userIds.length === 0) return out;
-  for (const o of nk.storageRead(userIds.map((userId) => ({ collection: TOURNAMENT_MINE, key: MINE_KEY, userId })))) {
-    const ids = o.value.ids;
-    out[o.userId] = { ids: Array.isArray(ids) ? ids : [], version: o.version };
-  }
-  return out;
-}
-function readMineIds(nk, userId) {
-  return readMine(nk, [userId])[userId].ids;
-}
-function indexEntry(t) {
-  var _a;
-  return __spreadProps(__spreadValues({}, summaryOf(t)), { organiserId: t.organiserId, updatedAt: t.updatedAt, finishedAt: (_a = t.finishedAt) != null ? _a : null });
-}
-function isVersionConflict(e) {
-  const message = e instanceof Error ? e.message : typeof e === "object" && e !== null ? String(e.message) : String(e);
-  return /version/i.test(message);
-}
-function storable(value) {
-  return JSON.parse(JSON.stringify(value));
-}
-function writeTournament(nk, previous, next, version) {
-  var _a, _b;
-  const before = tournamentMemberIds(previous);
-  const after = tournamentMemberIds(next);
-  const joined = after.filter((id) => before.indexOf(id) === -1);
-  const left = before.filter((id) => after.indexOf(id) === -1);
-  const lists = readMine(nk, joined.concat(left));
-  const writes = [
-    {
-      collection: TOURNAMENTS,
-      key: next.id,
-      userId: SYSTEM_USER_ID,
-      value: storable(next),
-      version: version != null ? version : "*",
-      permissionRead: 0,
-      permissionWrite: 0
-    },
-    {
-      collection: TOURNAMENT_INDEX,
-      key: next.id,
-      userId: SYSTEM_USER_ID,
-      value: storable(indexEntry(next)),
-      permissionRead: 0,
-      permissionWrite: 0
-    }
-  ];
-  for (const userId of joined.concat(left)) {
-    const list = lists[userId];
-    let ids = list.ids.filter((id) => id !== next.id);
-    if (joined.indexOf(userId) !== -1) ids = [next.id].concat(ids).slice(0, MINE_MAX);
-    writes.push({
-      collection: TOURNAMENT_MINE,
-      key: MINE_KEY,
-      userId,
-      value: { ids },
-      version: (_a = list.version) != null ? _a : "*",
-      permissionRead: 1,
-      permissionWrite: 0
-    });
-  }
-  const wake = wakeAt(next);
-  const due = wake === null ? null : wake - ((_b = next.devClockOffsetMs) != null ? _b : 0);
-  if (due !== null) {
-    writes.push({ collection: TOURNAMENT_DUE, key: next.id, userId: SYSTEM_USER_ID, value: { at: due }, permissionRead: 0, permissionWrite: 0 });
-  }
-  nk.storageWrite(writes);
-  if (due === null) nk.storageDelete([{ collection: TOURNAMENT_DUE, key: next.id, userId: SYSTEM_USER_ID }]);
-}
-function insertTournament(nk, t) {
-  writeTournament(nk, null, t, void 0);
-}
-function mutate(nk, id, change) {
-  for (let attempt = 1; ; attempt++) {
-    const current = readTournament(nk, id);
-    if (!current) throw runtimeError(NOT_FOUND, "No such tournament");
-    const result = change(current.t);
-    if (result === null) return current.t;
-    if (!result.ok) throw runtimeError(result.error.code, result.error.message);
-    if (result.value === current.t) return current.t;
-    try {
-      writeTournament(nk, current.t, result.value, current.version);
-      return result.value;
-    } catch (e) {
-      if (attempt >= SAVE_ATTEMPTS || !isVersionConflict(e)) throw e;
-    }
-  }
-}
-var CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-var INVITE_CODE_LENGTH = 6;
-function reserveCodeIn(nk, collection, id, random) {
-  for (let attempt = 0; attempt < 10; attempt++) {
-    let code = "";
-    for (let i = 0; i < INVITE_CODE_LENGTH; i++) code += CODE_ALPHABET[Math.floor(random() * CODE_ALPHABET.length)];
-    try {
-      nk.storageWrite([{ collection, key: code, userId: SYSTEM_USER_ID, value: { id }, version: "*", permissionRead: 0, permissionWrite: 0 }]);
-      return code;
-    } catch (e) {
-    }
-  }
-  throw runtimeError(ALREADY_EXISTS, "Could not reserve a code");
-}
-function reserveInviteCode(nk, id, random = Math.random) {
-  return reserveCodeIn(nk, TOURNAMENT_CODES, id, random);
-}
-function reserveCoOrganiserCode(nk, id, old, random = Math.random) {
-  if (old) nk.storageDelete([{ collection: TOURNAMENT_COORG_CODES, key: old, userId: SYSTEM_USER_ID }]);
-  return reserveCodeIn(nk, TOURNAMENT_COORG_CODES, id, random);
-}
-function tournamentIdForCoOrganiserCode(nk, code) {
-  const objects = nk.storageRead([{ collection: TOURNAMENT_COORG_CODES, key: code.toUpperCase(), userId: SYSTEM_USER_ID }]);
-  if (objects.length === 0) return null;
-  const id = objects[0].value.id;
-  return typeof id === "string" ? id : null;
-}
-function tournamentIdForCode(nk, code) {
-  const objects = nk.storageRead([{ collection: TOURNAMENT_CODES, key: code.toUpperCase(), userId: SYSTEM_USER_ID }]);
-  if (objects.length === 0) return null;
-  const id = objects[0].value.id;
-  return typeof id === "string" ? id : null;
-}
-function readIndexEntries(nk, ids) {
-  if (ids.length === 0) return [];
-  const objects = nk.storageRead(ids.map((key) => ({ collection: TOURNAMENT_INDEX, key, userId: SYSTEM_USER_ID })));
-  const byId = {};
-  for (const o of objects) byId[o.key] = o.value;
-  return ids.filter((id) => byId[id]).map((id) => byId[id]);
-}
-function scanIndex(nk, keep, limit) {
-  const out = [];
-  forEachStored(nk, SYSTEM_USER_ID, TOURNAMENT_INDEX, (o) => {
-    const e = o.value;
-    if (keep(e)) out.push(e);
-    return out.length >= limit ? "stop" : void 0;
-  });
-  return out;
-}
-function dueIds(nk, now) {
-  const ids = [];
-  forEachStored(nk, SYSTEM_USER_ID, TOURNAMENT_DUE, (o) => {
-    const at = o.value.at;
-    if (typeof at === "number" && at <= now) ids.push(o.key);
-  });
-  return ids;
-}
-var CREATE_LIMIT_PER_DAY = 10;
-var ACTIVE_LIMIT = 5;
-var CREATE_LIMIT_COLLECTION = "limits";
-var CREATE_LIMIT_KEY = "tournament_create_times";
-var DAY = 24 * 60 * 60 * 1e3;
-function spendTournamentCreate(nk, userId, now) {
-  const objects = nk.storageRead([{ collection: CREATE_LIMIT_COLLECTION, key: CREATE_LIMIT_KEY, userId }]);
-  const stored = objects.length > 0 ? objects[0].value.times : null;
-  const recent = (Array.isArray(stored) ? stored : []).filter((t) => typeof t === "number" && now - t < DAY);
-  if (recent.length >= CREATE_LIMIT_PER_DAY) throw runtimeError(RESOURCE_EXHAUSTED, `You can create at most ${CREATE_LIMIT_PER_DAY} tournaments a day`);
-  const active = readIndexEntries(nk, readMineIds(nk, userId)).filter((e) => e.organiserId === userId && e.status !== "finished" && e.status !== "cancelled");
-  if (active.length >= ACTIVE_LIMIT) throw runtimeError(RESOURCE_EXHAUSTED, `You can run at most ${ACTIVE_LIMIT} tournaments at once`);
-  nk.storageWrite([{ collection: CREATE_LIMIT_COLLECTION, key: CREATE_LIMIT_KEY, userId, value: { times: recent.concat([now]) }, permissionRead: 0, permissionWrite: 0 }]);
-}
-
-// src/tournament/effects.ts
-var LOBBY_LOST_AFTER_MS = 60 * 1e3;
-function commit(nk, logger, id, change) {
-  const seen = { before: null };
-  const after = mutate(nk, id, (t) => {
-    seen.before = t;
-    return change(t);
-  });
-  if (seen.before && after !== seen.before) return afterSave(nk, logger, seen.before, after);
-  return after;
-}
-function afterSave(nk, logger, before, after) {
-  var _a;
-  let latest = after;
-  try {
-    sendNotifications(nk, before, after);
-  } catch (e) {
-    logger.warn("Tournament %s: could not send notifications: %s", after.id, String(e));
-  }
-  for (const need of lobbiesNeeded(after)) {
-    try {
-      const current = after.lobbies ? after.lobbies[need.matchId] : void 0;
-      if (current && current.status === "open" && lookupCode(nk, current.code)) {
-        latest = commit(nk, logger, after.id, (cur) => {
-          const r = lobbyReused(cur, need, nowFor(cur, Date.now()));
-          return r.ok ? r : null;
-        });
-        continue;
-      }
-      latest = (_a = createLobby(nk, logger, after, need)) != null ? _a : latest;
-    } catch (e) {
-      logger.error("Tournament %s: could not make a lobby for %s: %s", after.id, need.matchId, String(e));
-    }
-  }
-  return latest;
-}
-function lobbyMetadata(t, need) {
-  var _a, _b;
-  const m = t.bracket ? resolveBracket(t.bracket, t.dropped).byId[need.matchId] : void 0;
-  const names = {};
-  for (const e of t.entrants) names[e.userId] = e.name;
-  return {
-    // PvP reads the round's settings from here (Phase 8 wires the client).
-    tournament: {
-      id: t.id,
-      name: t.name,
-      matchId: need.matchId,
-      stage: need.stage,
-      round: need.round,
-      game: need.game,
-      bestOf: need.settings.bestOf,
-      wins: m ? m.wins : [0, 0],
-      players: need.players.map((id) => {
-        var _a2;
-        return { id, name: (_a2 = names[id]) != null ? _a2 : "?", seed: t.bracket ? t.bracket.seeds.indexOf(id) + 1 : null };
-      }),
-      gameMode: need.settings.gameMode,
-      ruleset: need.settings.ruleset,
-      deck: (_a = need.settings.deck) != null ? _a : null,
-      lobbyOptions: (_b = need.settings.lobbyOptions) != null ? _b : {}
-    }
-  };
-}
-function createLobby(nk, logger, t, need) {
-  for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt++) {
-    const code = generateCode(MATCHMADE_CODE_LENGTH);
-    if (!reserveCode(nk, code, TOURNAMENT_MOD_ID)) continue;
-    const real = Date.now();
-    let claimed;
-    try {
-      claimed = commit(nk, logger, t.id, (cur) => claimLobby(cur, need, code, nowFor(cur, real)));
-    } catch (e) {
-      releaseCode(nk, code, "");
-      return null;
-    }
-    const draft = draftOrderFor(need.settings, claimed.bracket ? claimed.bracket.seeds : [], need.players);
-    const ref = draft ? { tournamentId: t.id, matchId: need.matchId, draft } : { tournamentId: t.id, matchId: need.matchId };
-    let matchId;
-    try {
-      matchId = nk.matchCreate(LOBBY_MATCH, {
-        code,
-        modId: TOURNAMENT_MOD_ID,
-        maxPlayers: 2,
-        creatorId: need.players[0],
-        rankedMode: "",
-        allowedIds: need.players.join(","),
-        gameMode: "",
-        // A ranked-profile tournament's games hold players to it too.
-        requiredStanding: requiredStandingFor(claimed.requireRanked === true, readConfig(nk).integrityEnforced),
-        tournament: JSON.stringify(ref),
-        metadata: JSON.stringify(lobbyMetadata(claimed, need))
-      });
-    } catch (e) {
-      releaseCode(nk, code, "");
-      logger.error("Tournament %s: lobby for %s failed to start: %s", t.id, need.matchId, String(e));
-      return commit(nk, logger, t.id, (cur) => lobbyLost(cur, need.matchId, need.handoff, nowFor(cur, Date.now())));
-    }
-    bindCode(nk, code, matchId, TOURNAMENT_MOD_ID);
-    logger.info("Tournament %s: lobby %s for %s game %d", t.id, code, need.matchId, need.game);
-    return commit(nk, logger, t.id, (cur) => {
-      const r = lobbyOpened(cur, need.matchId, need.handoff, nowFor(cur, Date.now()));
-      return r.ok ? r : null;
-    });
-  }
-  throw new Error("Could not allocate a lobby code");
-}
-function tournamentGameEnded(nk, logger, ref, run) {
-  commit(nk, logger, ref.tournamentId, (t) => gameEnded(t, ref, run, nowFor(t, Date.now())));
-}
-function checkLobbies(nk, logger, t, real) {
-  let latest = closeFinishedLobbies(nk, logger, t, real);
-  if (latest.status !== "running" || !latest.lobbies || !latest.clock) return latest;
-  t = latest;
-  const now = nowFor(t, real);
-  if (!t.lobbies || !t.clock) return t;
-  for (const matchId of Object.keys(t.lobbies)) {
-    const lobby = t.lobbies[matchId];
-    const c = t.clock.matches[matchId];
-    if (lobby.status !== "open" && lobby.status !== "creating") continue;
-    if (!c || c.phase !== "in_game" || c.handoff !== lobby.handoff) continue;
-    if (now - lobby.createdAt < LOBBY_LOST_AFTER_MS) continue;
-    if (lookupCode(nk, lobby.code)) continue;
-    latest = commit(nk, logger, t.id, (cur) => lobbyLost(cur, matchId, lobby.handoff, nowFor(cur, real)));
-  }
-  return latest;
-}
-function closeFinishedLobbies(nk, logger, t, real) {
-  let latest = t;
-  for (const { matchId, code } of lobbiesToClose(t)) {
-    try {
-      const live = lookupCode(nk, code);
-      if (live) nk.matchSignal(live.matchId, JSON.stringify({ type: "admin_close" }));
-    } catch (e) {
-      logger.warn("Tournament %s: could not close lobby %s: %s", t.id, code, String(e));
-    }
-    latest = commit(nk, logger, t.id, (cur) => lobbyClosed(cur, matchId, code, nowFor(cur, real)));
-  }
-  return latest;
-}
-function realPlayers(ids) {
-  const out = [];
-  for (const id of ids) if (typeof id === "string" && !isFakeEntrant(id) && out.indexOf(id) === -1) out.push(id);
-  return out;
-}
-var MATCH_UPDATES = [
-  "game_forfeited",
-  "match_forfeited",
-  "fallback_applied",
-  "game_recorded",
-  "game_abandoned",
-  "lobby_lost",
-  "result_set",
-  "result_cleared",
-  "deadline_extended",
-  "match_reset",
-  "lobby_closed",
-  "check_in_missed"
-];
-var EVERYONE_UPDATES = ["check_in_opened", "started", "tournament_finished", "cancelled", "paused", "resumed", "round_started_early", "settings_changed", "notice_set"];
-var MANAGER_UPDATES = ["unplayed", "result_disputed"];
-function sendNotifications(nk, before, after) {
-  var _a;
-  const fresh = after.events.filter((e) => {
-    var _a2, _b;
-    return ((_a2 = e.seq) != null ? _a2 : 0) > ((_b = before.eventSeq) != null ? _b : 0);
-  });
-  if (fresh.length === 0) return;
-  const names = {};
-  for (const e of after.entrants.concat(after.waitlist)) names[e.userId] = e.name;
-  const resolved = after.bracket ? resolveBracket(after.bracket, after.dropped) : null;
-  const matchPlayers = (matchId) => {
-    if (!resolved || typeof matchId !== "string" || !resolved.byId[matchId]) return [];
-    return realPlayers(resolved.byId[matchId].players);
-  };
-  const everyone2 = realPlayers(after.entrants.map((e) => e.userId).concat(after.waitlist.map((e) => e.userId)));
-  const managers = realPlayers([after.organiserId].concat(after.coOrganiserIds));
-  const base = { tournamentId: after.id, name: after.name };
-  const now = fresh[fresh.length - 1].at;
-  for (const e of fresh) {
-    const matchId = typeof e.matchId === "string" ? e.matchId : void 0;
-    const players = matchPlayers(matchId);
-    if (e.kind === "match_opened" || e.kind === "series_ready_up" || e.kind === "reminder") {
-      const clock = after.clock && matchId ? after.clock.matches[matchId] : void 0;
-      const deadline = clock ? clock.deadline : null;
-      const pair = resolved && matchId ? resolved.byId[matchId].players : [];
-      for (const userId of players) {
-        const opponentId = pair[0] === userId ? pair[1] : pair[0];
-        notify(nk, userId, NotifyCode.TOURNAMENT_MATCH, `${after.name}: ready up`, __spreadProps(__spreadValues({}, base), {
-          matchId,
-          kind: e.kind === "match_opened" ? "open" : e.kind === "series_ready_up" ? "series" : "reminder",
-          deadline,
-          minutesLeft: minutesLeft(deadline, now),
-          opponent: typeof opponentId === "string" ? { id: opponentId, name: (_a = names[opponentId]) != null ? _a : "?" } : null
-        }));
-      }
-    } else if (e.kind === "round_check_in_opened") {
-      for (const userId of realPlayers(after.entrants.map((x) => x.userId).filter((id) => stillIn(after, id)))) {
-        notify(nk, userId, NotifyCode.TOURNAMENT_UPDATED, `${after.name}: check in for the next round`, __spreadProps(__spreadValues({}, base), { kind: "round_check_in", startsAt: e.startsAt, matchId: null }));
-      }
-      for (const userId of managers) notify(nk, userId, NotifyCode.TOURNAMENT_UPDATED, after.name, __spreadProps(__spreadValues({}, base), { kind: e.kind, matchId: null }));
-    } else if (e.kind === "lobby_opened") {
-      for (const userId of players) {
-        notify(nk, userId, NotifyCode.TOURNAMENT_LOBBY, `${after.name}: your game is ready`, __spreadProps(__spreadValues({}, base), { matchId, code: e.code, game: e.game, wins: e.wins, reused: e.reused === true }));
-      }
-    } else {
-      let to = [];
-      if (MATCH_UPDATES.indexOf(e.kind) !== -1) to = players;
-      else if (EVERYONE_UPDATES.indexOf(e.kind) !== -1) to = everyone2.concat(managers);
-      else if (MANAGER_UPDATES.indexOf(e.kind) !== -1) to = managers.concat(players);
-      else if (e.kind === "promoted" && typeof e.userId === "string") to = realPlayers([e.userId]);
-      for (const userId of to.filter((id, i) => to.indexOf(id) === i)) {
-        notify(nk, userId, NotifyCode.TOURNAMENT_UPDATED, after.name, __spreadProps(__spreadValues({}, base), { kind: e.kind, matchId: matchId != null ? matchId : null }));
-      }
-    }
-    if (e.kind === "check_in_opened" && after.requireRanked === true) {
-      const config = readConfig(nk);
-      for (const userId of realPlayers(after.entrants.map((x) => x.userId))) {
-        if (!integrityRefusal(config, readIntegrity(nk, userId), now)) continue;
-        notify(nk, userId, NotifyCode.TOURNAMENT_UPDATED, `${after.name}: switch to your ranked profile to check in`, __spreadProps(__spreadValues({}, base), { kind: "ranked_profile_needed", matchId: null }));
-      }
-    }
-  }
+  return REJOIN_REFUSED_PREFIX + JSON.stringify(view2);
 }
 
 // src/lobby/match.ts
@@ -11924,16 +9918,23 @@ function runEffect(ctx, logger, nk, dispatcher, lobby, presences, effect) {
           logger.error("Lobby %s: could not record achievements for run %s: %v", lobby.code, stored.runId, e);
         }
       }
-      if (stored && lobby.tournament) {
-        lobby.tournament = afterTournamentGame(lobby.tournament, stored.placements);
-        try {
-          tournamentGameEnded(nk, logger, lobby.tournament, stored);
-        } catch (e) {
-          logger.error("Lobby %s: could not record run %s for its tournament: %v", lobby.code, stored.runId, e);
-        }
-      }
       return;
     }
+    case "contest":
+      try {
+        enqueue(nk, {
+          kind: "contest",
+          at: effect.at,
+          runId: effect.runId,
+          code: effect.code,
+          by: effect.by,
+          against: effect.against,
+          lobbyKind: effect.lobbyKind
+        });
+      } catch (e) {
+        logger.warn("Lobby %s: could not record the contest of run %s: %v", lobby.code, effect.runId, e);
+      }
+      return;
     case "forfeited":
       try {
         recordForfeit(nk, effect.userId, { runId: effect.runId, code: effect.code, at: effect.at, lobbyKind: effect.lobbyKind });
@@ -12014,13 +10015,6 @@ function requiredStandingParam(params) {
   const value = stringParam(params, "requiredStanding");
   return value === "valid" || value === "verified" ? value : void 0;
 }
-function tournamentParam(params) {
-  return parseLobbyRef(jsonParam(params, "tournament"));
-}
-function metadataParam(params) {
-  const value = jsonParam(params, "metadata");
-  return value && typeof value === "object" && !Array.isArray(value) ? value : void 0;
-}
 function lobbyMatchInit(ctx, logger, nk, params) {
   const resumeCode = stringParam(params, "resumeCode");
   const found = resumeCode ? readCheckpoint(nk, resumeCode) : null;
@@ -12035,8 +10029,6 @@ function lobbyMatchInit(ctx, logger, nk, params) {
     groups: groupsParam(params),
     teamPlan: teamPlanParam(params),
     requiredStanding: requiredStandingParam(params),
-    tournament: tournamentParam(params),
-    metadata: metadataParam(params),
     now: Date.now(),
     graceMs: secondsFromEnv(ctx, "LOBBY_GRACE_SECONDS", DEFAULT_GRACE_MS),
     catchUpLimitMs: catchUpLimitMsFor(stringParam(params, "modId"), Number(ctx.env.LOBBY_CATCH_UP_LIMIT_SECONDS) || void 0),
@@ -12066,6 +10058,7 @@ function parseMods(raw) {
   }
 }
 function joinInfoOf(nk, settings, presence, meta) {
+  var _a;
   const sentMods = parseMods(meta.mods);
   const standing = standingFor(nk, settings, presence.userId, Date.now()).standing;
   const report = readModReport(nk, presence.userId);
@@ -12074,7 +10067,7 @@ function joinInfoOf(nk, settings, presence, meta) {
   const joker = stored ? selectableOrDefault(stored.profile.preferredJoker, holdingsOf(nk, presence.userId, stored.profile.privileges)) : DEFAULT_AVATAR;
   if (stored && stored.profile.nakamaLogin) {
     return {
-      displayName: displayNameOf(stored.profile),
+      displayName: shownNameOf(nk, presence.userId, stored.profile),
       preferredJoker: joker,
       mods: sentMods !== null ? sentMods : stored.profile.mods,
       standing,
@@ -12082,7 +10075,7 @@ function joinInfoOf(nk, settings, presence, meta) {
     };
   }
   return {
-    displayName: meta.displayName || presence.username,
+    displayName: (_a = banNameFor(nk, presence.userId)) != null ? _a : meta.displayName || presence.username,
     preferredJoker: joker,
     mods: sentMods,
     standing,
@@ -12217,10 +10210,10 @@ function lobbyMatchLeave(ctx, logger, nk, dispatcher, tickNumber, state, presenc
   }
   return current ? { state: current } : null;
 }
-function parseMessage(nk, message) {
-  if (message.data.byteLength > MAX_MESSAGE_BYTES) return null;
+function parseMessage(nk, message2) {
+  if (message2.data.byteLength > MAX_MESSAGE_BYTES) return null;
   try {
-    const data = JSON.parse(nk.binaryToString(message.data));
+    const data = JSON.parse(nk.binaryToString(message2.data));
     if (Array.isArray(data)) return data.length === 0 ? {} : null;
     return typeof data === "object" && data !== null ? data : null;
   } catch (e) {
@@ -12256,6 +10249,14 @@ function stepForMessage(nk, lobby, senderId, opCode, data) {
         senderId,
         data.state === void 0 ? null : data.state
       );
+    case ClientOp.SPECTATE_VIEW:
+      return typeof data.playerId === "string" ? spectateRunOf(
+        lobby,
+        senderId,
+        data.playerId,
+        (input) => nk.sha256Hash(input),
+        data.fromStart === true
+      ) : null;
     case ClientOp.CATCHING_UP:
       return setCatchingUp(lobby, senderId, data.catchingUp === true, Date.now());
     default:
@@ -12265,22 +10266,22 @@ function stepForMessage(nk, lobby, senderId, opCode, data) {
 function lobbyMatchLoop(ctx, logger, nk, dispatcher, tickNumber, state, messages) {
   if (state.stopping || state.lobby.closed) return null;
   let current = state;
-  for (const message of messages) {
+  for (const message2 of messages) {
     if (!current) break;
-    const data = parseMessage(nk, message);
+    const data = parseMessage(nk, message2);
     const step = data && stepForMessage(
       nk,
       current.lobby,
-      message.sender.userId,
-      message.opCode,
+      message2.sender.userId,
+      message2.opCode,
       data
     );
     if (!step) {
       logger.warn(
         "Lobby %s: dropped op %d from %s",
         current.lobby.code,
-        message.opCode,
-        message.sender.userId
+        message2.opCode,
+        message2.sender.userId
       );
       continue;
     }
@@ -12289,7 +10290,7 @@ function lobbyMatchLoop(ctx, logger, nk, dispatcher, tickNumber, state, messages
         "Lobby %s: refused %s from %s (%s)",
         current.lobby.code,
         step.refused.key,
-        message.sender.userId,
+        message2.sender.userId,
         step.refused.reason
       );
     }
@@ -12311,13 +10312,31 @@ function lobbyMatchLoop(ctx, logger, nk, dispatcher, tickNumber, state, messages
   const now = Date.now();
   const ticked = apply(ctx, logger, nk, dispatcher, current, tick(current.lobby, now));
   if (!ticked) return null;
-  const setupTicked = apply(
+  const rulesTicked = apply(
     ctx,
     logger,
     nk,
     dispatcher,
     ticked,
-    setupTick(ticked.lobby, now, Math.random)
+    sharedRulesTick(ticked.lobby, now)
+  );
+  if (!rulesTicked) return null;
+  const decksTicked = apply(
+    ctx,
+    logger,
+    nk,
+    dispatcher,
+    rulesTicked,
+    almanacTick(rulesTicked.lobby, now)
+  );
+  if (!decksTicked) return null;
+  const setupTicked = apply(
+    ctx,
+    logger,
+    nk,
+    dispatcher,
+    decksTicked,
+    setupTick(decksTicked.lobby, now, Math.random)
   );
   if (!setupTicked) return null;
   const settled = apply(
@@ -12346,7 +10365,16 @@ function lobbyMatchSignal(ctx, logger, nk, dispatcher, tickNumber, state, data) 
     return { state: next || __spreadProps(__spreadValues({}, state), { lobby: __spreadProps(__spreadValues({}, state.lobby), { closed: true }) }), data: answer2.reply };
   }
   if (signal2.type === "get_active") {
-    return { state, data: JSON.stringify(activeRunOf(state.lobby, signal2.userId)) };
+    return {
+      state,
+      data: JSON.stringify(
+        activeRunOf(
+          state.lobby,
+          signal2.userId,
+          (input) => nk.sha256Hash(input)
+        )
+      )
+    };
   }
   if (signal2.type === "chat_check") {
     const check = chatCheck(state.lobby, signal2.userId, Date.now());
@@ -12369,10 +10397,6 @@ function lobbyMatchSignal(ctx, logger, nk, dispatcher, tickNumber, state, data) 
       state,
       chatPost(state.lobby, signal2.userId, signal2.text, Date.now())
     );
-    return { state: next || state, data: "ok" };
-  }
-  if (signal2.type === "organiser_post") {
-    const next = apply(ctx, logger, nk, dispatcher, state, organiserPost(state.lobby, signal2.name, signal2.text, Date.now()));
     return { state: next || state, data: "ok" };
   }
   if (signal2.type === "player_info") {
@@ -12540,22 +10564,22 @@ var skipNonAlphabeticTransformer = import_index.default.skipNonAlphabeticTransfo
 var toAsciiLowerCaseTransformer = import_index.default.toAsciiLowerCaseTransformer;
 
 // src/chat/filter.ts
-function normalizeForAllowlist(message) {
-  const trimmed = message.trim();
+function normalizeForAllowlist(message2) {
+  const trimmed = message2.trim();
   if (trimmed === "") return null;
   const lower = trimmed.toLowerCase();
   if (/^[.!?]+$/.test(lower)) return lower;
   if (lower.endsWith(".") || lower.endsWith("!") || lower.endsWith("?")) return lower.slice(0, -1);
   return lower;
 }
-function isAllowlisted(message, allowlist) {
-  const key = normalizeForAllowlist(message);
+function isAllowlisted(message2, allowlist) {
+  const key = normalizeForAllowlist(message2);
   return key !== null && allowlist.indexOf(key) !== -1;
 }
 var matcher = null;
-function obscenityMatches(message) {
+function obscenityMatches(message2) {
   if (!matcher) matcher = new RegExpMatcher(__spreadValues(__spreadValues({}, englishDataset.build()), englishRecommendedTransformers));
-  return matcher.getAllMatches(message).map((m) => {
+  return matcher.getAllMatches(message2).map((m) => {
     const metadata = englishDataset.getPayloadWithPhraseMetadata(m).phraseMetadata;
     return { word: metadata && metadata.originalWord || "", startIndex: m.startIndex, endIndex: m.endIndex };
   });
@@ -12584,14 +10608,14 @@ function rpcChatEnable(ctx, logger, nk, payload) {
     },
     ctx.username
   );
-  return JSON.stringify({ enabled: true, player: playerView(userId, profile) });
+  return JSON.stringify({ enabled: true, player: playerView(nk, userId, profile) });
 }
 function rpcChatSend(ctx, logger, nk, payload) {
   const userId = requireUser(ctx);
-  const message = parsePayload(payload).message;
-  if (typeof message !== "string" || !message.trim())
+  const message2 = parsePayload(payload).message;
+  if (typeof message2 !== "string" || !message2.trim())
     throw runtimeError(INVALID_ARGUMENT, "Message is empty");
-  if (message.length > MAX_MESSAGE_LENGTH)
+  if (message2.length > MAX_MESSAGE_LENGTH)
     throw runtimeError(INVALID_ARGUMENT, `Message is over ${MAX_MESSAGE_LENGTH} characters`);
   const config = readConfig(nk);
   if (!config.chatEnabled) throw runtimeError(UNAVAILABLE, "Chat is turned off");
@@ -12617,19 +10641,19 @@ function rpcChatSend(ctx, logger, nk, payload) {
   };
   let flagged = false;
   let verdict = null;
-  if (!isAllowlisted(message, config.chatAllowlist)) {
+  if (!isAllowlisted(message2, config.chatAllowlist)) {
     if (settingsOf(ctx).moderationRemote) {
       const outcome = decideModerationOutcome(
         callModeration(nk, logger, ctx.env, {
           playerId: userId,
           lobbyCode: check.code,
-          message,
+          message: message2,
           context: check.context
         })
       );
       if (!outcome.allowed) {
         if (outcome.reason === "moderated") {
-          logChat(nk, logger, lobby, userId, message, true, __spreadValues({
+          logChat(nk, logger, lobby, userId, message2, true, __spreadValues({
             source: "remote",
             band: outcome.band || "unknown"
           }, guardFields(outcome.guard)));
@@ -12641,29 +10665,29 @@ function rpcChatSend(ctx, logger, nk, payload) {
       if (outcome.review) verdict = __spreadValues({ source: "remote", band: REVIEW_BAND }, guardFields(outcome.guard));
       else if (outcome.guard) verdict = __spreadValues({ source: "remote", band: outcome.band || "unknown" }, guardFields(outcome.guard));
     } else {
-      const matches = obscenityMatches(message);
+      const matches = obscenityMatches(message2);
       if (matches.length > 0) {
-        logChat(nk, logger, lobby, userId, message, true, { source: "local", matches });
+        logChat(nk, logger, lobby, userId, message2, true, { source: "local", matches });
         throw runtimeError(PERMISSION_DENIED, "Message blocked by moderation");
       }
     }
   }
   nk.matchSignal(
     current.matchId,
-    JSON.stringify({ type: "chat_post", userId, text: message })
+    JSON.stringify({ type: "chat_post", userId, text: message2 })
   );
-  logChat(nk, logger, lobby, userId, message, flagged, verdict);
-  return JSON.stringify({ text: message });
+  logChat(nk, logger, lobby, userId, message2, flagged, verdict);
+  return JSON.stringify({ text: message2 });
 }
 function guardFields(guard) {
   return guard ? { guardSafety: guard.safety, guardScore: guard.score, guardContextUsed: guard.contextUsed } : {};
 }
-function logChat(nk, logger, lobby, userId, message, flagged, verdict) {
+function logChat(nk, logger, lobby, userId, message2, flagged, verdict) {
   try {
     enqueue(nk, {
       kind: "chat",
       at: Date.now(),
-      line: __spreadProps(__spreadValues({}, lobby), { userId, message, flagged, verdict })
+      line: __spreadProps(__spreadValues({}, lobby), { userId, message: message2, flagged, verdict })
     });
   } catch (e) {
     logger.error("Could not queue a chat line for the API: %v", e);
@@ -12676,8 +10700,8 @@ function field2(obj, camel, snake) {
   const o = obj;
   return o[camel] !== void 0 ? o[camel] : o[snake];
 }
-function partyIdOf(message) {
-  const id = field2(message, "partyId", "party_id");
+function partyIdOf(message2) {
+  const id = field2(message2, "partyId", "party_id");
   return typeof id === "string" ? id : "";
 }
 function refuse(refusal) {
@@ -12763,9 +10787,9 @@ function afterPartyMatchmakerAdd(ctx, logger, nk, output, input) {
   );
 }
 function beforePartyMatchmakerRemove(ctx, logger, nk, envelope) {
-  const remove2 = field2(envelope, "partyMatchmakerRemove", "party_matchmaker_remove");
-  const partyId = partyIdOf(remove2);
-  const ticket = field2(remove2, "ticket", "ticket");
+  const remove3 = field2(envelope, "partyMatchmakerRemove", "party_matchmaker_remove");
+  const partyId = partyIdOf(remove3);
+  const ticket = field2(remove3, "ticket", "ticket");
   if (!partyId || typeof ticket !== "string") return envelope;
   const found = statusOf(nk, partyId);
   if (!found) return envelope;
@@ -12805,8 +10829,8 @@ function relayed(reply) {
   const parsed = JSON.parse(reply);
   return parsed && parsed.refused ? refusedReply(parsed.refused) : reply;
 }
-function signal(nk, matchId, message) {
-  return nk.matchSignal(matchId, JSON.stringify(message));
+function signal(nk, matchId, message2) {
+  return nk.matchSignal(matchId, JSON.stringify(message2));
 }
 function rpcGroupQueueOpen(ctx, logger, nk, payload) {
   const userId = requireUser(ctx);
@@ -13047,40 +11071,11 @@ function rpcAdminRunsExpired(ctx, logger, nk, payload) {
   return JSON.stringify(expiredRuns(nk, Date.now() - days * DAY_MS, EXPIRED_MAX, cursor));
 }
 
-// src/rating/board_sync.ts
-function syncLeaderboardEntry(nk, logger, board, metadata, userId, name, record) {
-  try {
-    nk.leaderboardCreate(board, true, "desc", "set", null, metadata);
-    if (record && record.gamesPlayed >= PLACEMENT_GAMES) {
-      nk.leaderboardRecordWrite(
-        board,
-        userId,
-        name,
-        record.rating,
-        record.wins,
-        {
-          losses: record.losses,
-          gamesPlayed: record.gamesPlayed,
-          seasonBest: record.seasonBest
-        },
-        "set"
-      );
-    } else {
-      try {
-        nk.leaderboardRecordDelete(board, userId);
-      } catch (err2) {
-      }
-    }
-  } catch (e) {
-    logger.warn("Leaderboard update on %s for %s failed: %v", board, userId, e);
-  }
-}
-
 // src/rating/admin.ts
 var USER_ID_PATTERN4 = /^[0-9a-f-]{36}$/;
 var MODE_PATTERN2 = /^[A-Za-z0-9_:.-]{1,64}$/;
 var MAX_ENTRIES = 1e3;
-function isCount2(value) {
+function isCount3(value) {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 function isSeasonBest(value) {
@@ -13093,7 +11088,7 @@ function recordOf3(value) {
   if (typeof value !== "object" || Array.isArray(value)) return void 0;
   const r = value;
   if (typeof r.rating !== "number" || !Number.isFinite(r.rating)) return void 0;
-  if (!isCount2(r.wins) || !isCount2(r.losses) || !isCount2(r.gamesPlayed) || !isCount2(r.lastMatchAt)) return void 0;
+  if (!isCount3(r.wins) || !isCount3(r.losses) || !isCount3(r.gamesPlayed) || !isCount3(r.lastMatchAt)) return void 0;
   if (!isSeasonBest(r.seasonBest)) return void 0;
   return {
     rating: r.rating,
@@ -13147,6 +11142,64 @@ function rpcAdminRatingsSet(ctx, logger, nk, payload) {
     syncLeaderboardEntry(nk, logger, key, { modId: request.modId, mode: request.mode }, e.userId, e.name, e.record);
   logger.info("Ratings on %s set by the API: %d written, %d cleared", key, written.length, cleared.length);
   return JSON.stringify({ written: written.length, cleared: cleared.length });
+}
+
+// src/notification/result_change.ts
+function outcomeOf2(placements, playerId) {
+  const own = placements.find((p) => p.playerId === playerId);
+  if (!own) return null;
+  const places = placements.map((p) => p.place);
+  const best = Math.min(...places);
+  if (own.place !== best) return "loss";
+  return Math.max(...places) === best && placements.length > 1 ? "draw" : "win";
+}
+function knownOutcome(before, playerId, contesters) {
+  var _a;
+  const told = (_a = before.told) == null ? void 0 : _a[playerId];
+  if (told) return told;
+  if (before.voided) return "void";
+  if (before.status === "contested") return null;
+  if (contesters.length > 0) return null;
+  return outcomeOf2(before.placements, playerId);
+}
+function outcomeAfter(after, playerId) {
+  return after.voided ? "void" : outcomeOf2(after.placements, playerId);
+}
+function planResultNotifications(before, after, decidesContest, contesters = []) {
+  const sends = [];
+  const told = __spreadValues({}, before.told);
+  const standing = decidesContest ? contesters : [];
+  const contest2 = decidesContest ? before.contest : void 0;
+  const contestDecided = !!contest2 || standing.length > 0;
+  for (const player of before.players) {
+    const now = outcomeAfter(after, player.id);
+    if (!now) continue;
+    if (now === knownOutcome(before, player.id, standing)) continue;
+    told[player.id] = now;
+    if (now === "void") {
+      sends.push({
+        userId: player.id,
+        kind: NotificationKind.RESULT_VOIDED,
+        params: {}
+      });
+    } else if (contestDecided) {
+      sends.push({
+        userId: player.id,
+        kind: NotificationKind.CONTEST_DECIDED,
+        params: {
+          role: standing.includes(player.id) || (contest2 == null ? void 0 : contest2.by) === player.id ? "contester" : "opponent",
+          outcome: now
+        }
+      });
+    } else {
+      sends.push({
+        userId: player.id,
+        kind: NotificationKind.RESULT_CHANGED,
+        params: { outcome: now }
+      });
+    }
+  }
+  return { sends, told };
 }
 
 // src/rating/match_edit.ts
@@ -13328,6 +11381,9 @@ function rpcAdminMatchEdit(ctx, logger, nk, payload) {
       INVALID_ARGUMENT,
       "placements must be a list of {playerId, place}"
     );
+  const decidesContest = input.decidesContest === true;
+  const contesters = Array.isArray(input.contesters) ? input.contesters.filter((id) => typeof id === "string") : [];
+  const silent = input.silent === true;
   const season = input.season;
   if (season !== void 0 && (typeof season !== "number" || !Number.isInteger(season) || season < 1))
     throw runtimeError(INVALID_ARGUMENT, "season must be a positive integer");
@@ -13367,14 +11423,33 @@ function rpcAdminMatchEdit(ctx, logger, nk, payload) {
       now: Date.now()
     });
     if (!plan.ok) {
-      if (plan.refusal.kind === "unchanged")
+      if (plan.refusal.kind === "unchanged") {
+        const told2 = planResultNotifications(run, run, decidesContest, contesters);
+        if (told2.sends.length > 0) {
+          nk.storageWrite([
+            {
+              collection: RUNS_COLLECTION,
+              key: run.runId,
+              userId: SYSTEM_USER_ID,
+              value: __spreadProps(__spreadValues({}, run), { told: told2.told }),
+              permissionRead: 2,
+              permissionWrite: 0
+            }
+          ]);
+          if (!silent)
+            for (const send of told2.sends)
+              sendNotification(nk, send.userId, send.kind, send.params);
+        }
         return JSON.stringify({
           run,
           changes: (_a = run.ratingChanges) != null ? _a : {},
           applied: false
         });
+      }
       throw runtimeError(INVALID_ARGUMENT, REFUSAL_TEXT[plan.refusal.kind]);
     }
+    const told = planResultNotifications(run, plan.run, decidesContest, contesters);
+    const storedRun = __spreadProps(__spreadValues({}, plan.run), { told: told.told });
     const key = myRunKey(run);
     const pointers = nk.storageRead(
       ids.map((id) => ({ collection: MY_RUNS_COLLECTION, key, userId: id }))
@@ -13384,7 +11459,7 @@ function rpcAdminMatchEdit(ctx, logger, nk, payload) {
         collection: RUNS_COLLECTION,
         key: run.runId,
         userId: SYSTEM_USER_ID,
-        value: plan.run,
+        value: storedRun,
         permissionRead: 2,
         permissionWrite: 0
       }
@@ -13440,6 +11515,9 @@ function rpcAdminMatchEdit(ctx, logger, nk, payload) {
         );
       }
     }
+    if (!silent)
+      for (const send of told.sends)
+        sendNotification(nk, send.userId, send.kind, send.params);
     logger.info(
       "Run %s %s by staff",
       run.runId,
@@ -13457,14 +11535,50 @@ function rpcAdminMatchEdit(ctx, logger, nk, payload) {
   );
 }
 
+// src/notification/report_action.ts
+function rpcAdminReportAction(ctx, logger, nk, payload) {
+  requireServer(ctx);
+  const userId = parsePayload(payload).userId;
+  if (typeof userId !== "string" || userId === "")
+    throw runtimeError(INVALID_ARGUMENT, "userId is required");
+  sendNotification(nk, userId, NotificationKind.REPORT_ACTION, {});
+  return "{}";
+}
+
+// src/notification/tell_voided.ts
+function rpcAdminRunTellVoided(ctx, logger, nk, payload) {
+  requireServer(ctx);
+  const run = readRun(nk, parsePayload(payload).runId);
+  const plan = planResultNotifications(
+    run,
+    __spreadProps(__spreadValues({}, run), { voided: { at: Date.now() } }),
+    false
+  );
+  if (plan.sends.length > 0) {
+    nk.storageWrite([
+      {
+        collection: RUNS_COLLECTION,
+        key: run.runId,
+        userId: SYSTEM_USER_ID,
+        value: __spreadProps(__spreadValues({}, run), { told: plan.told }),
+        permissionRead: 2,
+        permissionWrite: 0
+      }
+    ]);
+    for (const send of plan.sends)
+      sendNotification(nk, send.userId, send.kind, send.params);
+  }
+  return JSON.stringify({ told: plan.sends.length });
+}
+
 // src/rating/replay.ts
 var LIST_PAGE7 = 100;
 var LIST_PAGES_PER_CALL = 10;
 var FOLD_MAX_RUNS = 100;
-function isReplayable(run, startedAt) {
-  return !!run.rankedMode && (run.status === "agreed" || run.status === "partial") && run.endedAt >= startedAt;
+function isReplayable(run, startedAt2) {
+  return !!run.rankedMode && (run.status === "agreed" || run.status === "partial") && run.endedAt >= startedAt2;
 }
-function listRuns(nk, startedAt, cursor) {
+function listRuns(nk, startedAt2, cursor) {
   const runs = [];
   let next = cursor;
   for (let pages = 0; pages < LIST_PAGES_PER_CALL; pages++) {
@@ -13476,7 +11590,7 @@ function listRuns(nk, startedAt, cursor) {
     );
     for (const o of page.objects || []) {
       const run = o.value;
-      if (isReplayable(run, startedAt))
+      if (isReplayable(run, startedAt2))
         runs.push({ runId: run.runId, endedAt: run.endedAt });
     }
     next = page.cursor || "";
@@ -13558,14 +11672,14 @@ function foldRun(nk, run, state, season) {
 }
 function rpcAdminRatingsReplayList(ctx, _logger, nk, payload) {
   requireServer(ctx);
-  const { startedAt, cursor } = parsePayload(payload);
-  if (typeof startedAt !== "number" || !Number.isFinite(startedAt))
+  const { startedAt: startedAt2, cursor } = parsePayload(payload);
+  if (typeof startedAt2 !== "number" || !Number.isFinite(startedAt2))
     throw runtimeError(INVALID_ARGUMENT, "startedAt is required");
   if (cursor !== void 0 && typeof cursor !== "string")
     throw runtimeError(INVALID_ARGUMENT, "cursor must be a string");
   try {
     return JSON.stringify(
-      listRuns(nk, startedAt, cursor || "")
+      listRuns(nk, startedAt2, cursor || "")
     );
   } catch (e) {
     if (cursor) throw runtimeError(INVALID_ARGUMENT, "Invalid cursor");
@@ -13689,6 +11803,121 @@ function rpcAdminRatingsSeasonClear(ctx, logger, nk, payload) {
   return JSON.stringify({ cleared: found.length, cursor });
 }
 
+// src/notification/season_end.ts
+var SEASON_END_COLLECTION = "season_end_notified";
+var USER_ID_PATTERN5 = /^[0-9a-f-]{36}$/;
+var MAX_PLAYERS2 = 500;
+var MAX_BOARDS = 50;
+function parseBoards(value) {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_BOARDS)
+    return void 0;
+  const boards = [];
+  for (const b of value) {
+    if (typeof b !== "object" || b === null) return void 0;
+    const { name, place, rating } = b;
+    if (typeof name !== "string" || name === "" || typeof place !== "number" || !Number.isInteger(place) || place < 1 || typeof rating !== "number" || !Number.isFinite(rating))
+      return void 0;
+    boards.push({ name, place, rating: Math.round(rating) });
+  }
+  return boards;
+}
+function rpcAdminSeasonEndNotify(ctx, logger, nk, payload) {
+  requireServer(ctx);
+  const input = parsePayload(payload);
+  const season = input.season;
+  if (typeof season !== "number" || !Number.isInteger(season) || season < 1)
+    throw runtimeError(INVALID_ARGUMENT, "season must be a positive integer");
+  const name = typeof input.name === "string" && input.name !== "" ? input.name : `Season ${season}`;
+  if (!Array.isArray(input.players) || input.players.length > MAX_PLAYERS2)
+    throw runtimeError(INVALID_ARGUMENT, "players must be a list of up to 500");
+  const key = String(season);
+  let notified = 0;
+  let skipped = 0;
+  for (const p of input.players) {
+    const userId = p == null ? void 0 : p.userId;
+    const boards = parseBoards(p == null ? void 0 : p.boards);
+    if (typeof userId !== "string" || !USER_ID_PATTERN5.test(userId) || !boards)
+      throw runtimeError(INVALID_ARGUMENT, "Invalid player entry");
+    const done = nk.storageRead([
+      { collection: SEASON_END_COLLECTION, key, userId }
+    ]);
+    if (done.length > 0) {
+      skipped++;
+      continue;
+    }
+    const params = { season, name, boards };
+    sendNotification(nk, userId, NotificationKind.SEASON_END, params);
+    nk.storageWrite([
+      {
+        collection: SEASON_END_COLLECTION,
+        key,
+        userId,
+        value: { at: Date.now() },
+        permissionRead: 0,
+        permissionWrite: 0
+      }
+    ]);
+    notified++;
+  }
+  logger.info("Season %d end told to %d players (%d skipped)", season, notified, skipped);
+  return JSON.stringify({ notified, skipped });
+}
+
+// src/notification/punishment.ts
+var PUNISHMENT_NOTIFIED_COLLECTION = "punishment_notified";
+var USER_ID_PATTERN6 = /^[0-9a-f-]{36}$/;
+var BAN_KINDS = ["chat", "queue", "account", "username"];
+var TARGETS = [...BAN_KINDS, "warning", "network"];
+var MAX_KEY_LENGTH = 100;
+function parseAppeal(value) {
+  if (typeof value !== "object" || value === null) return void 0;
+  const { accepted, target, result } = value;
+  if (typeof accepted !== "boolean") return void 0;
+  if (typeof target !== "string" || !TARGETS.includes(target)) return void 0;
+  if (!accepted) return { accepted, target, result: null };
+  if (result !== "lifted" && result !== "shortened") return void 0;
+  return { accepted, target, result };
+}
+function parseEnded(value) {
+  if (typeof value !== "object" || value === null) return void 0;
+  const { ban } = value;
+  if (typeof ban !== "string" || !BAN_KINDS.includes(ban)) return void 0;
+  return { ban };
+}
+function rpcAdminPunishmentNotify(ctx, logger, nk, payload) {
+  requireServer(ctx);
+  const input = parsePayload(payload);
+  const { userId, kind, key } = input;
+  if (typeof userId !== "string" || !USER_ID_PATTERN6.test(userId))
+    throw runtimeError(INVALID_ARGUMENT, "Invalid userId");
+  if (typeof key !== "string" || key === "" || key.length > MAX_KEY_LENGTH)
+    throw runtimeError(INVALID_ARGUMENT, "Invalid key");
+  if (kind !== NotificationKind.APPEAL_DECIDED && kind !== NotificationKind.PUNISHMENT_ENDED)
+    throw runtimeError(INVALID_ARGUMENT, "Invalid kind");
+  const appeal = kind === NotificationKind.APPEAL_DECIDED ? parseAppeal(input.params) : void 0;
+  const ended = kind === NotificationKind.PUNISHMENT_ENDED ? parseEnded(input.params) : void 0;
+  if (!appeal && !ended) throw runtimeError(INVALID_ARGUMENT, "Invalid params");
+  const recordKey2 = `${kind}:${key}`;
+  const done = nk.storageRead([
+    { collection: PUNISHMENT_NOTIFIED_COLLECTION, key: recordKey2, userId }
+  ]);
+  if (done.length > 0) return JSON.stringify({ sent: false });
+  if (appeal) sendNotification(nk, userId, NotificationKind.APPEAL_DECIDED, appeal);
+  else sendNotification(nk, userId, NotificationKind.PUNISHMENT_ENDED, ended);
+  nk.storageWrite([
+    {
+      collection: PUNISHMENT_NOTIFIED_COLLECTION,
+      key: recordKey2,
+      userId,
+      value: { at: Date.now() },
+      permissionRead: 0,
+      permissionWrite: 0
+    }
+  ]);
+  logger.info("Told %s of %s %s", userId, kind, key);
+  return JSON.stringify({ sent: true });
+}
+
 // src/standing/seed.ts
 var EXTRA_SEED_ENV = "QUEUE_ALLOWED_MOD_IDS_EXTRA";
 function seedAllowedModIdsExtra(nk, logger, env) {
@@ -13788,7 +12017,7 @@ function anonymizeMirror(nk, userId, anonymousId) {
   const deletes = [];
   for (const o of listAll(nk, SYSTEM_USER_ID, MIRROR_COLLECTION)) {
     const entry = o.value;
-    const owner = entry.kind === "chat" ? entry.line.userId : entry.kind === "run" ? null : entry.userId;
+    const owner = entry.kind === "chat" ? entry.line.userId : entry.kind === "run" || entry.kind === "ban_started" ? null : entry.kind === "contest" ? entry.by === userId || entry.against === userId ? userId : null : entry.userId;
     if (owner !== userId) continue;
     const own = entry.kind === "notice" || entry.kind === "chat" && !entry.line.flagged;
     if (own) {
@@ -13873,12 +12102,12 @@ function anonymizeBanIndex(nk, userId, anonymousId, keep) {
   );
 }
 function deleteLegacyRatings(nk, userId) {
-  const hash = steamIdHashOf(nk, userId);
-  if (!hash) return;
+  const hash2 = steamIdHashOf(nk, userId);
+  if (!hash2) return;
   const [parked] = nk.storageRead([
     {
       collection: LEGACY_RATINGS_COLLECTION,
-      key: hash,
+      key: hash2,
       userId: SYSTEM_USER_ID
     }
   ]);
@@ -13887,7 +12116,7 @@ function deleteLegacyRatings(nk, userId) {
   nk.storageDelete([
     {
       collection: LEGACY_RATINGS_COLLECTION,
-      key: hash,
+      key: hash2,
       userId: SYSTEM_USER_ID
     }
   ]);
@@ -13909,28 +12138,28 @@ var DISCORD_INDEX_COLLECTION = "discord_index";
 var USER_ID3 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var HASH = /^[A-Za-z0-9_-]{8,128}$/;
 var MAX_NAME = 64;
-function indexKey(hash) {
-  return { collection: DISCORD_INDEX_COLLECTION, key: hash, userId: SYSTEM_USER_ID };
+function indexKey(hash2) {
+  return { collection: DISCORD_INDEX_COLLECTION, key: hash2, userId: SYSTEM_USER_ID };
 }
-function discordOwner(nk, hash) {
-  const objects = nk.storageRead([indexKey(hash)]);
+function discordOwner(nk, hash2) {
+  const objects = nk.storageRead([indexKey(hash2)]);
   return objects.length > 0 ? String(objects[0].value.userId) : null;
 }
-function claimDiscord(nk, userId, hash) {
-  const owner = discordOwner(nk, hash);
+function claimDiscord(nk, userId, hash2) {
+  const owner = discordOwner(nk, hash2);
   if (owner === userId) return;
   if (owner !== null) throw runtimeError(ALREADY_EXISTS, "Discord account already linked to another player");
   try {
-    nk.storageWrite([__spreadProps(__spreadValues({}, indexKey(hash)), { value: { userId }, version: "*", permissionRead: 0, permissionWrite: 0 })]);
+    nk.storageWrite([__spreadProps(__spreadValues({}, indexKey(hash2)), { value: { userId }, version: "*", permissionRead: 0, permissionWrite: 0 })]);
   } catch (e) {
     throw runtimeError(ALREADY_EXISTS, "Discord account already linked to another player");
   }
 }
-function releaseDiscord(nk, userId, hash) {
-  if (hash && discordOwner(nk, hash) === userId) nk.storageDelete([indexKey(hash)]);
+function releaseDiscord(nk, userId, hash2) {
+  if (hash2 && discordOwner(nk, hash2) === userId) nk.storageDelete([indexKey(hash2)]);
 }
-function withDiscord(profile, hash, username) {
-  return __spreadProps(__spreadValues({}, profile), { discordIdHash: hash, discordUsername: username });
+function withDiscord(profile, hash2, username) {
+  return __spreadProps(__spreadValues({}, profile), { discordIdHash: hash2, discordUsername: username });
 }
 function withoutDiscord(profile) {
   return __spreadProps(__spreadValues({}, profile), { discordIdHash: null, discordUsername: null, useDiscordName: false });
@@ -13957,7 +12186,7 @@ function rpcDiscordUnlink(ctx, logger, nk, payload) {
   releaseDiscord(nk, userId, previous);
   profileChanged(nk, userId, profile);
   callExpress(nk, logger, ctx.env, "/discord/unlinked", { nakamaUserId: userId });
-  return JSON.stringify({ player: playerView(userId, profile) });
+  return JSON.stringify({ player: playerView(nk, userId, profile) });
 }
 function rpcAdminDiscordSet(ctx, logger, nk, payload) {
   requireServer(ctx);
@@ -13977,7 +12206,7 @@ function rpcAdminDiscordSet(ctx, logger, nk, payload) {
   profileChanged(nk, userId, profile);
   recordMilestone(nk, logger, userId, "discordLinked", profile.privileges);
   logger.info("Linked Discord to %s", userId);
-  return JSON.stringify({ player: playerView(userId, profile) });
+  return JSON.stringify({ player: playerView(nk, userId, profile) });
 }
 
 // src/player/admin.ts
@@ -14066,7 +12295,7 @@ function rpcAdminProfileSet(ctx, logger, nk, payload) {
   if (edit.discord === null) releaseDiscord(nk, userId, previousDiscord);
   profileChanged(nk, userId, profile);
   logger.info("Profile of %s updated by the API: %v", userId, JSON.stringify(Object.keys(edit)));
-  return JSON.stringify({ player: playerView(userId, profile) });
+  return JSON.stringify({ player: playerView(nk, userId, profile) });
 }
 function rpcAdminAccountDelete(ctx, logger, nk, payload) {
   requireServer(ctx);
@@ -14098,6 +12327,45 @@ function refuseClientAccountDelete(ctx, logger, nk) {
   throw runtimeError(PERMISSION_DENIED, "Delete your account on the website (your profile page)");
 }
 
+// src/notification/contest_withdrawn.ts
+function rpcAdminContestWithdrawn(ctx, logger, nk, payload) {
+  requireServer(ctx);
+  const input = parsePayload(payload);
+  if (typeof input.contesterId !== "string" || input.contesterId === "")
+    throw runtimeError(INVALID_ARGUMENT, "contesterId is required");
+  const run = readRun(nk, input.runId);
+  let told = 0;
+  for (const player of run.players) {
+    if (player.id === input.contesterId) continue;
+    const outcome = outcomeOf2(run.placements, player.id);
+    if (!outcome) continue;
+    sendNotification(nk, player.id, NotificationKind.CONTEST_WITHDRAWN, {
+      runId: run.runId,
+      outcome
+    });
+    told++;
+  }
+  return JSON.stringify({ told });
+}
+
+// src/notification/rpc.ts
+var MAX_IDS = 100;
+function rpcNotificationsPending(ctx, logger, nk, payload) {
+  const userId = requireUser(ctx);
+  return JSON.stringify({ notifications: listNotifications(nk, userId) });
+}
+function rpcNotificationsRead(ctx, logger, nk, payload) {
+  const userId = requireUser(ctx);
+  const ids = parsePayload(payload).ids;
+  if (!Array.isArray(ids) || ids.length > MAX_IDS || ids.some((id) => typeof id !== "string"))
+    throw runtimeError(
+      INVALID_ARGUMENT,
+      "Missing or invalid ids (array of strings)"
+    );
+  markNotificationsRead(nk, userId, ids);
+  return "{}";
+}
+
 // src/moderation/report.ts
 var REPORT_TYPES = ["cheating", "chat_abuse", "griefing", "inappropriate_username", "other"];
 var MAX_REPORT_MESSAGE = 500;
@@ -14106,12 +12374,12 @@ var REPORT_WINDOW_MS = 10 * 6e4;
 var LIMIT_COLLECTION2 = "moderation";
 var LIMIT_KEY2 = "report_times";
 function parseReport(data) {
-  const { reportedUserId, type, message } = data;
+  const { reportedUserId, type, message: message2 } = data;
   if (typeof reportedUserId !== "string" || !reportedUserId) return "Missing or invalid reportedUserId";
   if (typeof type !== "string" || REPORT_TYPES.indexOf(type) === -1) return "Invalid report type";
-  if (message !== void 0 && message !== null && (typeof message !== "string" || message.length > MAX_REPORT_MESSAGE))
+  if (message2 !== void 0 && message2 !== null && (typeof message2 !== "string" || message2.length > MAX_REPORT_MESSAGE))
     return `Invalid message (max ${MAX_REPORT_MESSAGE} characters)`;
-  return { reportedUserId, type, message: typeof message === "string" && message ? message : void 0 };
+  return { reportedUserId, type, message: typeof message2 === "string" && message2 ? message2 : void 0 };
 }
 function reportTimesAfter(times, now) {
   const recent = times.filter((t) => now - t < REPORT_WINDOW_MS);
@@ -14173,6 +12441,55 @@ function rpcReportSubmit(ctx, logger, nk, payload) {
   return JSON.stringify({ ok: true, reportId: reply.body.reportId });
 }
 
+// src/player/web_login.ts
+var MAX_PATH = 200;
+function rpcWebLoginLink(ctx, logger, nk, payload) {
+  const userId = requireUser(ctx);
+  const { path } = parsePayload(payload);
+  if (typeof path !== "string" || path.length > MAX_PATH || path.charAt(0) !== "/" || path.charAt(1) === "/")
+    throw runtimeError(INVALID_ARGUMENT, "Missing or invalid path");
+  const reply = callExpress(nk, logger, ctx.env, "/web-login/link", { nakamaUserId: userId, path });
+  const url = reply && reply.status === 200 ? reply.body.url : null;
+  if (typeof url !== "string") throw runtimeError(UNAVAILABLE, "Website login is unavailable right now");
+  return JSON.stringify({ url });
+}
+
+// src/matchmaking/ranked_close.ts
+var RANKED_PREFIX2 = "ranked:";
+var DEFAULT_REASON = "Ranked is closed for a server update";
+var MATCH_LIST_LIMIT2 = 1e4;
+function rpcAdminRankedQueueCancel(ctx, logger, nk, payload) {
+  requireServer(ctx);
+  const input = parsePayload(payload);
+  const reason = typeof input.reason === "string" && input.reason ? input.reason : DEFAULT_REASON;
+  let cancelled = 0;
+  for (const { userId, record } of liveQueuedPlayers(nk, null, Date.now())) {
+    if (record.gameMode.indexOf(RANKED_PREFIX2) !== 0) continue;
+    notify(nk, userId, NotifyCode.QUEUE_CANCELLED, "queue_cancelled", {
+      modId: record.modId,
+      mode: record.gameMode.slice(RANKED_PREFIX2.length),
+      reason,
+      requeue: false
+    });
+    clearMatched(nk, record.modId, record.gameMode, [userId]);
+    cancelled++;
+  }
+  logger.info("Ranked queue cancelled: %d ticket(s)", cancelled);
+  return JSON.stringify({ cancelled });
+}
+function rpcAdminRankedLive(ctx, logger, nk, payload) {
+  requireServer(ctx);
+  let running = 0;
+  for (const m of nk.matchList(MATCH_LIST_LIMIT2, true, null, null, null, "+label.started:T")) {
+    try {
+      const label = JSON.parse(m.label || "{}");
+      if (label.started === true && typeof label.mode === "string" && label.mode.indexOf(RANKED_PREFIX2) === 0) running++;
+    } catch (e) {
+    }
+  }
+  return JSON.stringify({ running });
+}
+
 // src/moderation/network_admin.ts
 var IP_HASH_PURGE_MAX = 500;
 function rpcAdminNetworkBans(ctx, logger, nk, payload) {
@@ -14184,9 +12501,9 @@ function rpcAdminPlayerNetworks(ctx, logger, nk, payload) {
   requireServer(ctx);
   const userId = requireUserId2(nk, parsePayload(payload));
   const hashes = readIpHashes(nk, userId);
-  const networks = Object.keys(hashes).map((hash) => ({
-    hash,
-    lastSeen: hashes[hash]
+  const networks = Object.keys(hashes).map((hash2) => ({
+    hash: hash2,
+    lastSeen: hashes[hash2]
   }));
   return JSON.stringify({ networks });
 }
@@ -14197,8 +12514,8 @@ function rpcAdminNetworkCheck(ctx, logger, nk, payload) {
     throw runtimeError(INVALID_ARGUMENT, "ip is required");
   const salt = ctx.env.IP_HASH_SALT;
   if (!settingsOf(ctx).networkBans || !salt) return JSON.stringify({ banned: false, banIds: [] });
-  const hash = networkHash((input) => nk.sha256Hash(input), salt, ip);
-  const banIds = hash === null ? [] : networkBanIdsOn(nk, hash);
+  const hash2 = networkHash((input) => nk.sha256Hash(input), salt, ip);
+  const banIds = hash2 === null ? [] : networkBanIdsOn(nk, hash2);
   return JSON.stringify({ banned: banIds.length > 0, banIds });
 }
 function rpcAdminNetworkBanLift(ctx, logger, nk, payload) {
@@ -14216,743 +12533,6 @@ function rpcAdminIpHashesPurge(ctx, logger, nk, payload) {
   if (result.deleted > 0)
     logger.info("Purged %d login network hashes", result.deleted);
   return JSON.stringify(result);
-}
-
-// src/tournament/clock.ts
-var CLOCK_MATCH = "bmp_tournament_clock";
-var TOURNAMENT_SWEEP_MAX = 50;
-function ensureClock(nk) {
-  try {
-    const running = nk.matchList(1, true, CLOCK_MATCH, null, null, "");
-    if (running && running.length > 0) return;
-    nk.matchCreate(CLOCK_MATCH, {});
-  } catch (e) {
-  }
-}
-function sweep(nk, logger, real, advanceOne) {
-  if (!readConfig(nk).tournamentsEnabled) return 0;
-  const ids = dueIds(nk, real).slice(0, TOURNAMENT_SWEEP_MAX);
-  for (const id of ids) {
-    try {
-      advanceOne(nk, logger, id, real);
-    } catch (e) {
-      logger.error("Tournament clock: %s failed: %s", id, e instanceof Error ? e.message : JSON.stringify(e));
-    }
-  }
-  return ids.length;
-}
-
-// src/tournament/preview.ts
-var ORGANISER = { id: "preview-organiser", name: "Organiser" };
-var MINUTE_MS2 = 60 * 1e3;
-var FAVOURITE_WINS = 0.7;
-var MAX_GAMES = 16;
-var previewPlayerId = (n) => `preview-${n}`;
-function simulate(t, upTo, rng) {
-  let bracket = t.bracket;
-  for (let s = 1; s <= upTo; s++) {
-    if (bracket.format === "swiss" && swissRoundsPlayed(bracket) < s) {
-      const paired = nextSwissRound(bracket, [], roundSettingsFor(t, "SW", s, bracket).bestOf);
-      if (!paired.ok) break;
-      bracket = paired.value;
-    }
-    const step = roundSteps(bracket)[s - 1];
-    if (!step) break;
-    const inStep = (stage, round) => step.some((r) => r.stage === stage && r.round === round);
-    for (let game = 0; game < MAX_GAMES; game++) {
-      const open = resolveBracket(bracket, []).matches.filter((m) => inStep(m.def.stage, m.def.round) && (m.status === "ready" || m.status === "in_progress"));
-      if (open.length === 0) break;
-      for (const m of open) {
-        const [a, b] = m.players;
-        const favourite = bracket.seeds.indexOf(a) <= bracket.seeds.indexOf(b) ? 0 : 1;
-        const winner = rng() < FAVOURITE_WINS ? favourite : 1 - favourite;
-        const r = recordGame(bracket, m.def.id, winner, []);
-        if (r.ok) bracket = r.value;
-      }
-    }
-  }
-  return bracket;
-}
-var OPEN_SPOT_PREFIX = "open-spot-";
-function provisionalOf(t, viewerId, now, ratingsFor) {
-  var _a;
-  if (t.bracket || t.status !== "draft" && t.status !== "registration" && t.status !== "check_in") return null;
-  let seed = 7;
-  for (let i = 0; i < t.id.length; i++) seed = seed * 31 + t.id.charCodeAt(i) >>> 0;
-  const players = t.status === "check_in" ? t.entrants.filter((e) => e.checkedInAt !== void 0) : t.entrants;
-  const open = [];
-  for (let n = players.length + 1; n <= t.maxPlayers; n++) open.push({ userId: `${OPEN_SPOT_PREFIX}${n}`, name: "Open spot", joinedAt: now, checkedInAt: now });
-  const ratings = (ids, board) => ratingsFor(ids.filter((id) => id.indexOf(OPEN_SPOT_PREFIX) !== 0), board);
-  const drawn = __spreadProps(__spreadValues({}, t), { entrants: players.concat(open), status: t.status === "check_in" ? "check_in" : "registration" });
-  const started = start(drawn, now, ratings, seededRng(seed), false);
-  if (!started.ok || !started.value.bracket) return null;
-  const shown = __spreadProps(__spreadValues({}, started.value), { clock: void 0, lobbies: void 0 });
-  const view = tournamentView(shown, viewerId, now);
-  return { bracket: view.bracket, standings: view.standings, schedule: (_a = started.value.schedule) != null ? _a : null };
-}
-function previewTournament(settings, players, step, now) {
-  if (!Number.isInteger(players) || players < MIN_ENTRANTS || players > MAX_ENTRANTS) return err(`players must be ${MIN_ENTRANTS}-${MAX_ENTRANTS}`);
-  if (!Number.isInteger(step) || step < 0) return err("step must be 0 or more");
-  const input = __spreadProps(__spreadValues({}, settings), { name: "Preview", description: "", official: false, visibility: "private", maxPlayers: players, startsAt: now + 60 * MINUTE_MS2, checkInMinutes: null });
-  const created = createTournament("preview", ORGANISER, input, "PREVIEW", now);
-  if (!created.ok) return err(created.error.message);
-  const opened = openRegistration(created.value, ORGANISER.id, now);
-  if (!opened.ok) return err(opened.error.message);
-  let t = opened.value;
-  for (let n = 1; n <= players; n++) {
-    const joined = joinTournament(t, { id: previewPlayerId(n), name: `Player ${n}` }, now);
-    if (!joined.ok) return err(joined.error.message);
-    t = joined.value;
-  }
-  const ratings = (ids) => {
-    const out = {};
-    for (const id of ids) out[id] = 3e3 - Number(id.slice("preview-".length));
-    return out;
-  };
-  const started = start(t, now, ratings, seededRng(players));
-  if (!started.ok) return err(started.error.message);
-  t = started.value;
-  const steps = roundSteps(t.bracket).length;
-  const played = Math.min(step, steps);
-  const bracket = simulate(t, played, seededRng(1e3 + players));
-  const shown = __spreadProps(__spreadValues({}, t), { bracket, clock: void 0, lobbies: void 0 });
-  return ok({ tournament: tournamentView(shown, ORGANISER.id, now), steps, step: played });
-}
-
-// src/tournament/organiser_message.ts
-function messageTargets(t, matchId) {
-  if (!t.bracket || !t.lobbies) return [];
-  const resolved = resolveBracket(t.bracket, t.dropped);
-  const out = [];
-  for (const id of Object.keys(t.lobbies)) {
-    if (matchId !== null && id !== matchId) continue;
-    const lobby = t.lobbies[id];
-    if (lobby.status !== "open" && lobby.status !== "disputed") continue;
-    const m = resolved.matches.find((x) => x.def.id === id);
-    const players = m ? m.players.filter((p) => typeof p === "string" && !isFakeEntrant(p)) : [];
-    out.push({ matchId: id, code: lobby.code, players });
-  }
-  return out;
-}
-
-// src/tournament/rpc.ts
-var TOURNAMENT_ID_PATTERN = /^[0-9a-f-]{36}$/;
-var LIST_LIMIT = 100;
-function tournamentsEnabled(nk) {
-  return readConfig(nk).tournamentsEnabled;
-}
-function requireEnabled(nk) {
-  if (!tournamentsEnabled(nk)) throw runtimeError(FAILED_PRECONDITION, "Tournaments are not enabled on this server");
-}
-function ratingsLookup(nk, now) {
-  return (userIds, board) => {
-    const out = {};
-    const real = userIds.filter((id) => !isFakeEntrant(id));
-    if (real.length > 0) {
-      const { current } = loadRatings(nk, TOURNAMENT_MOD_ID, board, real, now, currentSeason(nk));
-      for (const id of Object.keys(current)) out[id] = current[id].rating;
-    }
-    return out;
-  };
-}
-function inputString(input, key, pattern2) {
-  const v = input[key];
-  if (typeof v !== "string" || pattern2 && !pattern2.test(v)) throw runtimeError(INVALID_ARGUMENT, `${key} is required`);
-  return v;
-}
-function tournamentIdOf(input) {
-  return inputString(input, "id", TOURNAMENT_ID_PATTERN);
-}
-var RANKED_PROFILE_NEEDED = "Ranked profile required: launch a ranked profile through the BET launcher and keep the launcher open, then try again.";
-function rankedProfileRefusal(nk, ctx, userId, now) {
-  const entry = entryRefusal(nk, ctx, userId, now);
-  if (entry) return entry;
-  return integrityRefusal(readConfig(nk), readIntegrity(nk, userId), now) ? RANKED_PROFILE_NEEDED : null;
-}
-function requireRankedProfile(nk, ctx, id, userId, now) {
-  const stored = readTournament(nk, id);
-  if (!stored || stored.t.requireRanked !== true) return;
-  const refused = rankedProfileRefusal(nk, ctx, userId, now);
-  if (refused) throw runtimeError(PERMISSION_DENIED, refused);
-}
-function entryRefusal(nk, ctx, userId, now) {
-  const config = readConfig(nk);
-  const ban = activeBan(readBans(nk, userId), "queue", now);
-  if (ban) return banMessage("You are banned from matchmaking", ban);
-  const play = playRefusal(config, profileFor(nk, userId).privileges);
-  if (play) return play;
-  const standing = standingRefusal(standingFor(nk, settingsOf(ctx), userId, now, config));
-  return standing ? queueRefusalMessage(standing) : null;
-}
-function catchUpTournament(nk, logger, id, real) {
-  const t = commit(nk, logger, id, (cur) => {
-    const now = nowFor(cur, real);
-    const next = advance(cur, now, ratingsLookup(nk, now), seededRng(real));
-    return next ? { ok: true, value: next } : null;
-  });
-  return checkLobbies(nk, logger, t, real);
-}
-function rankedProfileOf(nk, ctx, t, userId, real) {
-  if (t.requireRanked !== true) return void 0;
-  const refused = rankedProfileRefusal(nk, ctx, userId, real);
-  return { ok: refused === null, message: refused };
-}
-function respond(t, viewerId, real, nk, ctx) {
-  const view = tournamentView(t, viewerId, nowFor(t, real));
-  const ranked = nk && ctx ? rankedProfileOf(nk, ctx, t, viewerId, real) : void 0;
-  return JSON.stringify({ tournament: ranked ? __spreadProps(__spreadValues({}, view), { rankedProfile: ranked }) : view });
-}
-function changeTournament(nk, logger, ctx, payload, apply2) {
-  requireEnabled(nk);
-  const userId = requireUser(ctx);
-  const input = parsePayload(payload);
-  const id = tournamentIdOf(input);
-  const real = Date.now();
-  ensureClock(nk);
-  catchUpTournament(nk, logger, id, real);
-  const saved = commit(nk, logger, id, (t) => {
-    const now = nowFor(t, real);
-    const r = apply2(t, userId, now, input);
-    return r.ok ? { ok: true, value: settleTimetable(r.value, now) } : r;
-  });
-  return respond(saved, userId, real, nk, ctx);
-}
-function requireOfficialRight(nk, userId, input) {
-  if (input.official !== true) return;
-  if (profileFor(nk, userId).privileges.indexOf(OFFICIAL_PRIVILEGE) === -1) {
-    throw runtimeError(PERMISSION_DENIED, "Only players with official rights can run official tournaments");
-  }
-}
-var CREATE_REFUSED = "Only privileged users can create tournaments currently.";
-function canCreate(nk, userId) {
-  if (!readConfig(nk).tournamentCreationRestricted) return true;
-  const privileges = profileFor(nk, userId).privileges;
-  return privileges.indexOf(CREATE_PRIVILEGE) !== -1 || privileges.indexOf(OFFICIAL_PRIVILEGE) !== -1;
-}
-function displayNameFor(nk, ctx, userId) {
-  return displayNameOf(profileFor(nk, userId, ctx.username));
-}
-function rpcTournamentList(ctx, logger, nk, payload) {
-  var _a;
-  requireEnabled(nk);
-  requireUser(ctx);
-  const input = parsePayload(payload);
-  const want = (_a = input.status) != null ? _a : "upcoming";
-  const statuses = {
-    upcoming: ["registration", "check_in"],
-    running: ["running"],
-    finished: ["finished"]
-  };
-  const keep = statuses[want];
-  if (!keep) throw runtimeError(INVALID_ARGUMENT, "status must be upcoming, running or finished");
-  ensureClock(nk);
-  const entries = scanIndex(nk, (e) => e.visibility === "public" && keep.indexOf(e.status) !== -1, LIST_LIMIT);
-  entries.sort((a, b) => {
-    var _a2, _b;
-    if (!!a.official !== !!b.official) return a.official ? -1 : 1;
-    return want === "finished" ? ((_a2 = b.finishedAt) != null ? _a2 : 0) - ((_b = a.finishedAt) != null ? _b : 0) : a.startsAt - b.startsAt;
-  });
-  return JSON.stringify({ serverNow: Date.now(), tournaments: entries.map(publicSummary) });
-}
-function publicSummary(e) {
-  const _a = e, { organiserId, updatedAt, finishedAt } = _a, summary = __objRest(_a, ["organiserId", "updatedAt", "finishedAt"]);
-  return summary;
-}
-function rpcTournamentGet(ctx, logger, nk, payload) {
-  requireEnabled(nk);
-  const userId = requireUser(ctx);
-  const input = parsePayload(payload);
-  let id = typeof input.id === "string" ? input.id : null;
-  if (!id && typeof input.code === "string") id = tournamentIdForCode(nk, input.code);
-  if (!id || !TOURNAMENT_ID_PATTERN.test(id)) throw runtimeError(NOT_FOUND, "No such tournament");
-  const real = Date.now();
-  ensureClock(nk);
-  if (!readTournament(nk, id)) throw runtimeError(NOT_FOUND, "No such tournament");
-  const t = catchUpTournament(nk, logger, id, real);
-  const member = readMineIds(nk, userId).indexOf(id) !== -1 || isManager(t, userId);
-  const viaCode = typeof input.code === "string" && input.code.toUpperCase() === t.inviteCode;
-  if (t.visibility === "private" && !member && !viaCode) throw runtimeError(NOT_FOUND, "No such tournament");
-  if (t.status === "draft" && !isManager(t, userId)) throw runtimeError(NOT_FOUND, "No such tournament");
-  if (input.provisional !== true || t.bracket) return respond(t, userId, real, nk, ctx);
-  const now = nowFor(t, real);
-  const view = tournamentView(t, userId, now);
-  const drawn = provisionalOf(t, userId, now, ratingsLookup(nk, now));
-  const ranked = rankedProfileOf(nk, ctx, t, userId, real);
-  const withRanked = ranked ? __spreadProps(__spreadValues({}, view), { rankedProfile: ranked }) : view;
-  if (!drawn) return JSON.stringify({ tournament: withRanked });
-  return JSON.stringify({ tournament: __spreadProps(__spreadValues({}, withRanked), { bracket: drawn.bracket, standings: drawn.standings, schedule: drawn.schedule, provisional: true }) });
-}
-function rpcTournamentMine(ctx, logger, nk, payload) {
-  requireEnabled(nk);
-  const userId = requireUser(ctx);
-  const real = Date.now();
-  ensureClock(nk);
-  const ids = readMineIds(nk, userId);
-  const entries = readIndexEntries(nk, ids);
-  let rankedOk = null;
-  const rankedOkNow = () => {
-    if (rankedOk === null) rankedOk = rankedProfileRefusal(nk, ctx, userId, real) === null;
-    return rankedOk;
-  };
-  const out = entries.map((e) => {
-    const over = e.status === "finished" || e.status === "cancelled" || e.status === "draft";
-    const t = over ? (readTournament(nk, e.id) || { t: null }).t : catchUpTournament(nk, logger, e.id, real);
-    if (!t) return __spreadProps(__spreadValues({}, publicSummary(e)), { organiser: e.organiserId === userId, role: "none" });
-    const role = roleOf(t, userId);
-    const playing = role === "entrant" || role === "waitlist";
-    const live = t.status === "registration" || t.status === "check_in" || t.status === "running";
-    return __spreadProps(__spreadValues({}, publicSummary(__spreadProps(__spreadValues({}, e), { status: t.status, players: t.entrants.length, startsAt: t.startsAt }))), {
-      organiser: e.organiserId === userId,
-      role,
-      rankedOk: t.requireRanked === true && playing && live ? rankedOkNow() : void 0
-    });
-  });
-  return JSON.stringify({ serverNow: real, tournaments: out });
-}
-function rpcTournamentJoin(ctx, logger, nk, payload) {
-  requireEnabled(nk);
-  const userId = requireUser(ctx);
-  const input = parsePayload(payload);
-  let id = typeof input.id === "string" ? input.id : null;
-  const viaCode = typeof input.code === "string";
-  if (viaCode) id = tournamentIdForCode(nk, input.code);
-  if (!id || !TOURNAMENT_ID_PATTERN.test(id)) throw runtimeError(NOT_FOUND, "No such tournament");
-  const real = Date.now();
-  const refused = entryRefusal(nk, ctx, userId, real);
-  if (refused) throw runtimeError(PERMISSION_DENIED, refused);
-  requireRankedProfile(nk, ctx, id, userId, real);
-  const name = displayNameFor(nk, ctx, userId);
-  ensureClock(nk);
-  catchUpTournament(nk, logger, id, real);
-  const saved = commit(nk, logger, id, (t) => {
-    if (t.visibility === "private" && !viaCode) return { ok: false, error: { code: NOT_FOUND, message: "No such tournament" } };
-    return joinTournament(t, { id: userId, name }, nowFor(t, real));
-  });
-  return respond(saved, userId, real, nk, ctx);
-}
-function rpcTournamentLeave(ctx, logger, nk, payload) {
-  return changeTournament(nk, logger, ctx, payload, (t, userId, now) => leaveTournament(t, userId, now));
-}
-function rpcTournamentCheckIn(ctx, logger, nk, payload) {
-  requireRankedProfile(nk, ctx, tournamentIdOf(parsePayload(payload)), requireUser(ctx), Date.now());
-  return changeTournament(nk, logger, ctx, payload, (t, userId, now) => checkInEntrant(t, userId, now));
-}
-function rpcTournamentCreate(ctx, logger, nk, payload) {
-  requireEnabled(nk);
-  const userId = requireUser(ctx);
-  const input = parsePayload(payload);
-  const real = Date.now();
-  const refused = entryRefusal(nk, ctx, userId, real);
-  if (refused) throw runtimeError(PERMISSION_DENIED, refused);
-  if (!canCreate(nk, userId)) throw runtimeError(PERMISSION_DENIED, CREATE_REFUSED);
-  ensureClock(nk);
-  requireOfficialRight(nk, userId, input);
-  spendTournamentCreate(nk, userId, real);
-  const id = nk.uuidv4();
-  const code = reserveInviteCode(nk, id);
-  const created = createTournament(id, { id: userId, name: displayNameFor(nk, ctx, userId) }, input, code, real);
-  if (!created.ok) throw runtimeError(created.error.code, created.error.message);
-  insertTournament(nk, created.value);
-  logger.info("Tournament %s created by %s", id, userId);
-  return respond(created.value, userId, real);
-}
-function rpcTournamentCanCreate(ctx, logger, nk, payload) {
-  requireEnabled(nk);
-  return JSON.stringify({ canCreate: canCreate(nk, requireUser(ctx)) });
-}
-function rpcTournamentPreview(ctx, logger, nk, payload) {
-  requireEnabled(nk);
-  requireUser(ctx);
-  const input = parsePayload(payload);
-  const settings = input.settings;
-  if (typeof settings !== "object" || settings === null || Array.isArray(settings)) throw runtimeError(INVALID_ARGUMENT, "settings must be an object");
-  const players = typeof input.players === "number" ? input.players : Number.NaN;
-  const step = typeof input.step === "number" ? input.step : 0;
-  const r = previewTournament(settings, players, step, Date.now());
-  if (!r.ok) throw runtimeError(INVALID_ARGUMENT, r.error);
-  return JSON.stringify(r.value);
-}
-function rpcTournamentUpdate(ctx, logger, nk, payload) {
-  return changeTournament(nk, logger, ctx, payload, (t, userId, now, input) => {
-    const _a = input, { id } = _a, settings = __objRest(_a, ["id"]);
-    requireOfficialRight(nk, userId, settings);
-    return updateSettings(t, userId, settings, now);
-  });
-}
-function rpcTournamentOpen(ctx, logger, nk, payload) {
-  return changeTournament(nk, logger, ctx, payload, (t, userId, now) => openRegistration(t, userId, now));
-}
-function rpcTournamentRegistrationSet(ctx, logger, nk, payload) {
-  return changeTournament(nk, logger, ctx, payload, (t, userId, now, input) => {
-    if (typeof input.closed !== "boolean") return { ok: false, error: { code: INVALID_ARGUMENT, message: "closed must be true or false" } };
-    return setRegistrationClosed(t, userId, input.closed, now);
-  });
-}
-function rpcTournamentPromote(ctx, logger, nk, payload) {
-  return changeTournament(nk, logger, ctx, payload, (t, userId, now, input) => promote(t, userId, inputString(input, "userId"), now));
-}
-function rpcTournamentRemovePlayer(ctx, logger, nk, payload) {
-  return changeTournament(nk, logger, ctx, payload, (t, userId, now, input) => removePlayer(t, userId, inputString(input, "userId"), now));
-}
-function rpcTournamentCoOrganisersSet(ctx, logger, nk, payload) {
-  return changeTournament(nk, logger, ctx, payload, (t, userId, now, input) => {
-    const ids = input.userIds;
-    if (!Array.isArray(ids) || !ids.every((i) => typeof i === "string" && TOURNAMENT_ID_PATTERN.test(i))) {
-      return { ok: false, error: { code: INVALID_ARGUMENT, message: "userIds must be player ids" } };
-    }
-    return setCoOrganisers(t, userId, ids, now);
-  });
-}
-function rpcTournamentNoticeSet(ctx, logger, nk, payload) {
-  return changeTournament(
-    nk,
-    logger,
-    ctx,
-    payload,
-    (t, userId, now, input) => setNotice(t, userId, typeof input.text === "string" ? input.text : "", now)
-  );
-}
-function rpcTournamentMessage(ctx, logger, nk, payload) {
-  requireEnabled(nk);
-  const userId = requireUser(ctx);
-  const input = parsePayload(payload);
-  const id = tournamentIdOf(input);
-  const text = typeof input.text === "string" ? input.text.trim() : "";
-  if (!text) throw runtimeError(INVALID_ARGUMENT, "The message is empty");
-  if (text.length > ORGANISER_MESSAGE_MAX) throw runtimeError(INVALID_ARGUMENT, `The message can be at most ${ORGANISER_MESSAGE_MAX} characters`);
-  if (obscenityMatches(text).length > 0) throw runtimeError(INVALID_ARGUMENT, "Message blocked by the word filter");
-  const stored = readTournament(nk, id);
-  if (!stored) throw runtimeError(NOT_FOUND, "No such tournament");
-  const t = stored.t;
-  if (!isManager(t, userId)) throw runtimeError(PERMISSION_DENIED, "Only the organisers can do that");
-  const matchId = typeof input.matchId === "string" && input.matchId ? input.matchId : null;
-  const targets = messageTargets(t, matchId);
-  if (targets.length === 0) throw runtimeError(FAILED_PRECONDITION, matchId ? "That match has no lobby open" : "No match lobby is open");
-  const name = displayNameFor(nk, ctx, userId);
-  let sent = 0;
-  for (const target of targets) {
-    try {
-      const live = lookupCode(nk, target.code);
-      if (live) {
-        nk.matchSignal(live.matchId, JSON.stringify({ type: "organiser_post", name, text }));
-        sent++;
-      }
-    } catch (e) {
-      logger.warn("Tournament %s: message to lobby %s failed: %s", id, target.code, String(e));
-    }
-    for (const player of target.players) {
-      notify(nk, player, NotifyCode.TOURNAMENT_UPDATED, `${t.name}: message from the organiser`, {
-        tournamentId: id,
-        name: t.name,
-        kind: "organiser_message",
-        matchId: target.matchId,
-        from: name,
-        text
-      });
-    }
-  }
-  logger.info("Tournament %s: organiser message to %d lobbies", id, sent);
-  return JSON.stringify({ sent });
-}
-function rpcTournamentCoOrganiserCode(ctx, logger, nk, payload) {
-  requireEnabled(nk);
-  const userId = requireUser(ctx);
-  const id = tournamentIdOf(parsePayload(payload));
-  const stored = readTournament(nk, id);
-  if (!stored) throw runtimeError(NOT_FOUND, "No such tournament");
-  if (stored.t.organiserId !== userId) throw runtimeError(PERMISSION_DENIED, "Only the organiser can do that");
-  const code = reserveCoOrganiserCode(nk, id, stored.t.coOrganiserCode);
-  return changeTournament(nk, logger, ctx, payload, (t, uid, now) => setCoOrganiserCode(t, uid, code, now));
-}
-function rpcTournamentCoOrganiserJoin(ctx, logger, nk, payload) {
-  requireEnabled(nk);
-  const userId = requireUser(ctx);
-  const input = parsePayload(payload);
-  const code = typeof input.code === "string" ? input.code.trim().toUpperCase() : "";
-  const id = code ? tournamentIdForCoOrganiserCode(nk, code) : null;
-  if (!id) throw runtimeError(NOT_FOUND, "That code is not valid");
-  const name = displayNameFor(nk, ctx, userId);
-  const real = Date.now();
-  ensureClock(nk);
-  catchUpTournament(nk, logger, id, real);
-  const saved = commit(nk, logger, id, (t) => joinAsCoOrganiser(t, { id: userId, name }, code, nowFor(t, real)));
-  return respond(saved, userId, real, nk, ctx);
-}
-function rpcTournamentSeedingSet(ctx, logger, nk, payload) {
-  return changeTournament(nk, logger, ctx, payload, (t, userId, now, input) => {
-    const order = input.order;
-    if (!Array.isArray(order) || !order.every((i) => typeof i === "string")) {
-      return { ok: false, error: { code: INVALID_ARGUMENT, message: "order must be a list of entrant ids" } };
-    }
-    return setManualSeeding(t, userId, order, now);
-  });
-}
-function rpcTournamentStart(ctx, logger, nk, payload) {
-  return changeTournament(nk, logger, ctx, payload, (t, userId, now) => {
-    if (t.organiserId !== userId) return { ok: false, error: { code: PERMISSION_DENIED, message: "Only the organiser can do that" } };
-    return start(t, now, ratingsLookup(nk, now), seededRng(Date.now()));
-  });
-}
-function rpcTournamentCancel(ctx, logger, nk, payload) {
-  return changeTournament(nk, logger, ctx, payload, (t, userId, now) => cancel(t, userId, now));
-}
-function rpcTournamentReady(ctx, logger, nk, payload) {
-  const asked = parsePayload(payload);
-  if (asked.ready !== false) requireRankedProfile(nk, ctx, tournamentIdOf(asked), requireUser(ctx), Date.now());
-  return changeTournament(nk, logger, ctx, payload, (t, userId, now, input) => {
-    const matchId = typeof input.matchId === "string" ? input.matchId : null;
-    return readyUp(t, userId, matchId, input.ready !== false, now);
-  });
-}
-function rpcTournamentResultSet(ctx, logger, nk, payload) {
-  return changeTournament(nk, logger, ctx, payload, (t, userId, now, input) => {
-    const scope = input.scope;
-    if (scope !== "game" && scope !== "match") return { ok: false, error: { code: INVALID_ARGUMENT, message: "scope must be game or match" } };
-    const result = {
-      matchId: inputString(input, "matchId"),
-      scope,
-      winner: typeof input.winner === "string" ? input.winner : void 0,
-      draw: input.draw === true,
-      none: input.none === true,
-      resetDownstream: input.resetDownstream === true
-    };
-    return setResult(t, userId, result, now);
-  });
-}
-function rpcTournamentResultClear(ctx, logger, nk, payload) {
-  return changeTournament(
-    nk,
-    logger,
-    ctx,
-    payload,
-    (t, userId, now, input) => clearResult(t, userId, inputString(input, "matchId"), input.resetDownstream === true, now)
-  );
-}
-function rpcTournamentExtend(ctx, logger, nk, payload) {
-  return changeTournament(
-    nk,
-    logger,
-    ctx,
-    payload,
-    (t, userId, now, input) => extend(t, userId, inputString(input, "matchId"), typeof input.minutes === "number" ? input.minutes : Number.NaN, now)
-  );
-}
-function rpcTournamentPause(ctx, logger, nk, payload) {
-  return changeTournament(nk, logger, ctx, payload, (t, userId, now) => setPaused(t, userId, true, now));
-}
-function rpcTournamentResume(ctx, logger, nk, payload) {
-  return changeTournament(nk, logger, ctx, payload, (t, userId, now) => setPaused(t, userId, false, now));
-}
-function rpcTournamentRoundStart(ctx, logger, nk, payload) {
-  return changeTournament(nk, logger, ctx, payload, (t, userId, now) => startNextRound(t, userId, now));
-}
-function rpcAdminTournamentClose(ctx, logger, nk, payload) {
-  requireServer(ctx);
-  const input = parsePayload(payload);
-  const id = tournamentIdOf(input);
-  const reason = typeof input.reason === "string" ? input.reason : "";
-  const real = Date.now();
-  const saved = commit(nk, logger, id, (t) => closeByModerator(t, reason, nowFor(t, real)));
-  logger.info("Tournament %s closed by a moderator", id);
-  return JSON.stringify({ id: saved.id, status: saved.status });
-}
-
-// src/tournament/admin.ts
-var ADMIN_LIST_LIMIT = 500;
-var ACTIVE = ["draft", "registration", "check_in", "running"];
-var OVER = ["finished", "cancelled"];
-function rpcAdminTournamentList(ctx, logger, nk, payload) {
-  var _a, _b;
-  requireServer(ctx);
-  const input = parsePayload(payload);
-  const status = (_a = input.status) != null ? _a : "active";
-  if (status !== "active" && status !== "over" && status !== "all") throw runtimeError(INVALID_ARGUMENT, "status must be active, over or all");
-  if (input.search !== void 0 && typeof input.search !== "string") throw runtimeError(INVALID_ARGUMENT, "search must be a string");
-  const search = ((_b = input.search) != null ? _b : "").trim().toLowerCase();
-  const byCode = search.length > 0 ? tournamentIdForCode(nk, search) : null;
-  const statuses = status === "active" ? ACTIVE : status === "over" ? OVER : ACTIVE.concat(OVER);
-  const matches = (e) => !search || e.id === byCode || e.name.toLowerCase().indexOf(search) !== -1 || e.organiserName.toLowerCase().indexOf(search) !== -1 || e.id.indexOf(search) !== -1;
-  const entries = scanIndex(nk, (e) => statuses.indexOf(e.status) !== -1 && matches(e), ADMIN_LIST_LIMIT);
-  entries.sort((a, b) => {
-    var _a2, _b2;
-    const aOver = OVER.indexOf(a.status) !== -1;
-    const bOver = OVER.indexOf(b.status) !== -1;
-    if (aOver !== bOver) return aOver ? 1 : -1;
-    return aOver ? ((_a2 = b.finishedAt) != null ? _a2 : 0) - ((_b2 = a.finishedAt) != null ? _b2 : 0) : a.startsAt - b.startsAt;
-  });
-  return JSON.stringify({ tournaments: entries });
-}
-function closedBy(t) {
-  if (t.status !== "cancelled") return null;
-  for (let i = t.events.length - 1; i >= 0; i--) {
-    const e = t.events[i];
-    if (e.kind === "cancelled") {
-      return { reason: typeof e.reason === "string" ? e.reason : "unknown", message: typeof e.message === "string" ? e.message : null, at: e.at };
-    }
-  }
-  return null;
-}
-function rpcAdminTournamentGet(ctx, logger, nk, payload) {
-  var _a, _b, _c, _d;
-  requireServer(ctx);
-  const input = parsePayload(payload);
-  const id = input.id;
-  if (typeof id !== "string" || !TOURNAMENT_ID_PATTERN.test(id)) throw runtimeError(INVALID_ARGUMENT, "id is not valid");
-  const read2 = readTournament(nk, id);
-  if (!read2) throw runtimeError(NOT_FOUND, "No such tournament");
-  const t = read2.t;
-  const names = (_a = t.coOrganiserNames) != null ? _a : {};
-  const dropped = t.dropped;
-  return JSON.stringify({
-    tournament: {
-      id: t.id,
-      name: t.name,
-      description: t.description,
-      notice: (_b = t.notice) != null ? _b : "",
-      status: t.status,
-      visibility: t.visibility,
-      official: t.official === true,
-      requireRanked: t.requireRanked === true,
-      inviteCode: t.inviteCode,
-      format: t.format,
-      maxPlayers: t.maxPlayers,
-      gameMode: t.rounds.defaults.gameMode,
-      ruleset: t.rounds.defaults.ruleset,
-      organiser: { id: t.organiserId, name: t.organiserName },
-      coOrganisers: t.coOrganiserIds.map((userId) => {
-        var _a2;
-        return { id: userId, name: (_a2 = names[userId]) != null ? _a2 : "" };
-      }),
-      entrants: t.entrants.map((e) => ({ id: e.userId, name: e.name, checkedIn: e.checkedInAt !== void 0, dropped: dropped.indexOf(e.userId) !== -1 })),
-      waitlist: t.waitlist.map((e) => ({ id: e.userId, name: e.name })),
-      createdAt: t.createdAt,
-      startsAt: t.startsAt,
-      startedAt: (_c = t.startedAt) != null ? _c : null,
-      finishedAt: (_d = t.finishedAt) != null ? _d : null,
-      closed: closedBy(t)
-    }
-  });
-}
-function rpcAdminTournamentSettings(ctx, logger, nk, payload) {
-  requireServer(ctx);
-  return JSON.stringify({ creationRestricted: readConfig(nk).tournamentCreationRestricted });
-}
-
-// src/tournament/dev.ts
-function requireDev(ctx, nk) {
-  if (!settingsOf(ctx).testingRpcs) throw runtimeError(PERMISSION_DENIED, "Testing RPCs are off on this server");
-  if (!tournamentsEnabled(nk)) throw runtimeError(FAILED_PRECONDITION, "Tournaments are not enabled on this server");
-  return requireUser(ctx);
-}
-function rpcTournamentDevFill(ctx, logger, nk, payload) {
-  const userId = requireDev(ctx, nk);
-  const input = parsePayload(payload);
-  const id = tournamentIdOf(input);
-  const count2 = input.count;
-  if (typeof count2 !== "number" || !Number.isInteger(count2) || count2 < 1 || count2 > 128) throw runtimeError(INVALID_ARGUMENT, "count must be 1-128");
-  const checkIn = input.checkIn !== false;
-  const real = Date.now();
-  ensureClock(nk);
-  const saved = commit(nk, logger, id, (t) => {
-    if (t.status !== "draft" && t.status !== "registration" && t.status !== "check_in") {
-      return { ok: false, error: { code: FAILED_PRECONDITION, message: "Only before the start" } };
-    }
-    const now = nowFor(t, real);
-    const taken = new Set(t.entrants.map((e) => e.userId));
-    const bots = [];
-    for (let n = 1; bots.length < count2 && t.entrants.length + bots.length < t.maxPlayers; n++) {
-      const botId = `${FAKE_ENTRANT_PREFIX}${n}`;
-      if (taken.has(botId)) continue;
-      bots.push({
-        userId: botId,
-        name: `Bot ${n}`,
-        joinedAt: now,
-        // Counted as checked in even before check-in opens (they can't press it).
-        checkedInAt: checkIn ? now : void 0,
-        rating: 400 + Math.floor(Math.random() * 1200)
-      });
-    }
-    const next = addEvent(__spreadProps(__spreadValues({}, t), { entrants: t.entrants.concat(bots), updatedAt: now }), { at: now, kind: "dev_fill", count: bots.length });
-    return { ok: true, value: next };
-  });
-  return JSON.stringify({ tournament: tournamentView(saved, userId, nowFor(saved, real)) });
-}
-var EPOCH_MS_MIN = 1e12;
-var EPOCH_MS_MAX = 1e14;
-function shiftTimes(value, by) {
-  if (typeof value === "number") return value >= EPOCH_MS_MIN && value < EPOCH_MS_MAX ? value - by : value;
-  if (Array.isArray(value)) return value.map((v) => shiftTimes(v, by));
-  if (value && typeof value === "object") {
-    const out = {};
-    for (const key of Object.keys(value)) out[key] = shiftTimes(value[key], by);
-    return out;
-  }
-  return value;
-}
-function skipAhead(t, ms) {
-  var _a;
-  const by = ms + ((_a = t.devClockOffsetMs) != null ? _a : 0);
-  const shifted = shiftTimes(__spreadProps(__spreadValues({}, t), { devClockOffsetMs: void 0 }), by);
-  delete shifted.devClockOffsetMs;
-  return shifted;
-}
-function rpcTournamentDevTime(ctx, logger, nk, payload) {
-  const userId = requireDev(ctx, nk);
-  const input = parsePayload(payload);
-  const id = tournamentIdOf(input);
-  const minutes = input.minutes;
-  if (typeof minutes !== "number" || !(minutes >= 0) || minutes > 60 * 24 * 60) throw runtimeError(INVALID_ARGUMENT, "minutes must be 0 or more");
-  if (!readTournament(nk, id)) throw runtimeError(INVALID_ARGUMENT, "No such tournament");
-  const real = Date.now();
-  ensureClock(nk);
-  commit(nk, logger, id, (t) => ({ ok: true, value: skipAhead(t, minutes * 60 * 1e3) }));
-  const saved = catchUpTournament(nk, logger, id, real);
-  logger.info("Tournament %s: dev skip %d min", id, minutes);
-  return JSON.stringify({ tournament: tournamentView(saved, userId, nowFor(saved, real)) });
-}
-
-// src/tournament/clock_match.ts
-var SWEEP_EVERY_TICKS = 5;
-var DUPLICATE_CHECK_EVERY_TICKS = 60;
-function tournamentClockInit(ctx, logger, nk, params) {
-  logger.info("Tournament clock started");
-  return { state: { ticks: 0 }, tickRate: 1, label: CLOCK_MATCH };
-}
-function tournamentClockJoinAttempt(ctx, logger, nk, dispatcher, tickNumber, state, presence, metadata) {
-  return { state, accept: false, rejectMessage: "Not a lobby" };
-}
-function tournamentClockJoin(ctx, logger, nk, dispatcher, tickNumber, state, presences) {
-  return { state };
-}
-function tournamentClockLeave(ctx, logger, nk, dispatcher, tickNumber, state, presences) {
-  return { state };
-}
-function tournamentClockLoop(ctx, logger, nk, dispatcher, tickNumber, state, messages) {
-  const ticks = state.ticks + 1;
-  if (ticks % DUPLICATE_CHECK_EVERY_TICKS === 0) {
-    try {
-      const clocks = nk.matchList(10, true, CLOCK_MATCH, null, null, "");
-      if (clocks.some((m) => m.matchId < ctx.matchId)) {
-        logger.info("Tournament clock %s: another clock is running, stopping", ctx.matchId);
-        return null;
-      }
-    } catch (e) {
-    }
-  }
-  if (ticks % SWEEP_EVERY_TICKS === 0) {
-    try {
-      sweep(nk, logger, Date.now(), catchUpTournament);
-    } catch (e) {
-      logger.error("Tournament clock sweep failed: %s", e instanceof Error ? e.message : JSON.stringify(e));
-    }
-  }
-  return { state: { ticks } };
-}
-function tournamentClockSignal(ctx, logger, nk, dispatcher, tickNumber, state, data) {
-  return { state, data: "" };
-}
-function tournamentClockTerminate(ctx, logger, nk, dispatcher, tickNumber, state, graceSeconds) {
-  return { state };
 }
 
 // src/main.ts
@@ -15000,8 +12580,11 @@ function InitModule(ctx, logger, nk, initializer) {
   initializer.registerRpc("account_standing", rpcAccountStanding);
   initializer.registerRpc("avatar_catalog", rpcAvatarCatalog);
   initializer.registerRpc("mute_set", rpcMuteSet);
+  initializer.registerRpc("notifications_pending", rpcNotificationsPending);
+  initializer.registerRpc("notifications_read", rpcNotificationsRead);
   initializer.registerRpc("discord_link_start", rpcDiscordLinkStart);
   initializer.registerRpc("discord_unlink", rpcDiscordUnlink);
+  initializer.registerRpc("web_login_link", rpcWebLoginLink);
   initializer.registerRpc("chat_enable", rpcChatEnable);
   initializer.registerRpc("chat_send", rpcChatSend);
   initializer.registerRpc("report_submit", rpcReportSubmit);
@@ -15021,6 +12604,8 @@ function InitModule(ctx, logger, nk, initializer) {
   initializer.registerRpc("leaderboard_get", rpcLeaderboardGet);
   initializer.registerRpc("admin_ping", rpcAdminPing);
   initializer.registerRpc("admin_notify", rpcAdminNotify);
+  initializer.registerRpc("admin_announce", rpcAdminAnnounce);
+  initializer.registerRpc("admin_contest_withdrawn", rpcAdminContestWithdrawn);
   initializer.registerRpc("admin_config_set", rpcAdminConfigSet);
   initializer.registerRpc("admin_ban_apply", rpcAdminBanApply);
   initializer.registerRpc("admin_ban_lift", rpcAdminBanLift);
@@ -15038,6 +12623,8 @@ function InitModule(ctx, logger, nk, initializer) {
   initializer.registerRpc("admin_discord_set", rpcAdminDiscordSet);
   initializer.registerRpc("admin_integrity_set", rpcAdminIntegritySet);
   initializer.registerRpc("admin_queue_cancel", rpcAdminQueueCancel);
+  initializer.registerRpc("admin_ranked_queue_cancel", rpcAdminRankedQueueCancel);
+  initializer.registerRpc("admin_ranked_live", rpcAdminRankedLive);
   initializer.registerRpc("admin_mirror_pull", rpcAdminMirrorPull);
   initializer.registerRpc("admin_mirror_ack", rpcAdminMirrorAck);
   initializer.registerRpc("admin_profile_set", rpcAdminProfileSet);
@@ -15055,55 +12642,13 @@ function InitModule(ctx, logger, nk, initializer) {
   initializer.registerRpc("admin_ratings_season_export", rpcAdminRatingsSeasonExport);
   initializer.registerRpc("admin_ratings_board_export", rpcAdminRatingsBoardExport);
   initializer.registerRpc("admin_ratings_season_clear", rpcAdminRatingsSeasonClear);
+  initializer.registerRpc("admin_season_end_notify", rpcAdminSeasonEndNotify);
+  initializer.registerRpc("admin_punishment_notify", rpcAdminPunishmentNotify);
   initializer.registerRpc("admin_run_get", rpcAdminRunGet);
   initializer.registerRpc("admin_run_set_result", rpcAdminRunSetResult);
   initializer.registerRpc("admin_match_edit", rpcAdminMatchEdit);
+  initializer.registerRpc("admin_run_tell_voided", rpcAdminRunTellVoided);
+  initializer.registerRpc("admin_report_action", rpcAdminReportAction);
   logger.info("BMP lobby module loaded");
-  initializer.registerMatch("bmp_tournament_clock", {
-    matchInit: tournamentClockInit,
-    matchJoinAttempt: tournamentClockJoinAttempt,
-    matchJoin: tournamentClockJoin,
-    matchLeave: tournamentClockLeave,
-    matchLoop: tournamentClockLoop,
-    matchSignal: tournamentClockSignal,
-    matchTerminate: tournamentClockTerminate
-  });
-  initializer.registerRpc("tournament_list", rpcTournamentList);
-  initializer.registerRpc("tournament_get", rpcTournamentGet);
-  initializer.registerRpc("tournament_preview", rpcTournamentPreview);
-  initializer.registerRpc("tournament_mine", rpcTournamentMine);
-  initializer.registerRpc("tournament_join", rpcTournamentJoin);
-  initializer.registerRpc("tournament_leave", rpcTournamentLeave);
-  initializer.registerRpc("tournament_check_in", rpcTournamentCheckIn);
-  initializer.registerRpc("tournament_create", rpcTournamentCreate);
-  initializer.registerRpc("tournament_can_create", rpcTournamentCanCreate);
-  initializer.registerRpc("tournament_update", rpcTournamentUpdate);
-  initializer.registerRpc("tournament_open", rpcTournamentOpen);
-  initializer.registerRpc("tournament_registration_set", rpcTournamentRegistrationSet);
-  initializer.registerRpc("tournament_promote", rpcTournamentPromote);
-  initializer.registerRpc("tournament_remove_player", rpcTournamentRemovePlayer);
-  initializer.registerRpc("tournament_co_organisers_set", rpcTournamentCoOrganisersSet);
-  initializer.registerRpc("tournament_co_organiser_code", rpcTournamentCoOrganiserCode);
-  initializer.registerRpc("tournament_co_organiser_join", rpcTournamentCoOrganiserJoin);
-  initializer.registerRpc("tournament_notice_set", rpcTournamentNoticeSet);
-  initializer.registerRpc("tournament_message", rpcTournamentMessage);
-  initializer.registerRpc("tournament_seeding_set", rpcTournamentSeedingSet);
-  initializer.registerRpc("tournament_start", rpcTournamentStart);
-  initializer.registerRpc("tournament_cancel", rpcTournamentCancel);
-  initializer.registerRpc("tournament_ready", rpcTournamentReady);
-  initializer.registerRpc("tournament_result_set", rpcTournamentResultSet);
-  initializer.registerRpc("tournament_result_clear", rpcTournamentResultClear);
-  initializer.registerRpc("tournament_extend", rpcTournamentExtend);
-  initializer.registerRpc("tournament_pause", rpcTournamentPause);
-  initializer.registerRpc("tournament_resume", rpcTournamentResume);
-  initializer.registerRpc("tournament_round_start", rpcTournamentRoundStart);
-  initializer.registerRpc("admin_tournament_close", rpcAdminTournamentClose);
-  initializer.registerRpc("admin_tournament_list", rpcAdminTournamentList);
-  initializer.registerRpc("admin_tournament_get", rpcAdminTournamentGet);
-  initializer.registerRpc("admin_tournament_settings", rpcAdminTournamentSettings);
-  initializer.registerRpc("tournament_dev_fill", rpcTournamentDevFill);
-  initializer.registerRpc("tournament_dev_time", rpcTournamentDevTime);
-  ensureClock(nk);
-  logger.info("BMP tournament module loaded");
 }
 !InitModule && InitModule.bind(null);

@@ -21,6 +21,8 @@ export interface PageBan {
   id: string
   banType: BanType
   expiresAt: string | null
+  // The length of a timed ban; its end is set when the player is first told.
+  durationMs?: number | null
   issuedAt: string
   issuedByName: string | null
   reason: string
@@ -68,6 +70,23 @@ export interface PageChatLine {
   message: string
   flagged: boolean
   sentAt: string
+}
+
+export interface PlayerChatGroup {
+  key: string
+  lobbyCode: string
+  runId: string | null
+  flagged: boolean
+  lines: (PageChatLine & { lobbyId: string | null; runId: string | null })[]
+}
+
+// GET /webadmin/players/:id/chat
+export interface PlayerChatPage {
+  groups: PlayerChatGroup[]
+  total: number
+  page: number
+  limit: number
+  pages: number
 }
 
 export interface PageQueueItem {
@@ -119,4 +138,14 @@ export interface PlayerIdentity {
     liftedAt: number | null
   }[]
   linkedAccounts: { playerId: string; name: string | null }[]
+}
+
+// One row of GET /webadmin/staff-log?player=<id> (the staff log's own shape).
+export interface PlayerLogEntry {
+  id: number
+  staffName: string | null
+  action: string
+  itemId: number | null
+  reason: string
+  at: string
 }

@@ -31,6 +31,19 @@ export type MirrorEntry =
 	  }
 	// A player accepted the Notice (player/session.ts rpcTosAccept); at is when.
 	| { kind: 'notice'; at: number; userId: string; version: number }
+	// A timed ban's clock started (moderation/enforce.ts startPendingBans): the
+	// API stores its end. Nakama holds the clock; Postgres only records it.
+	| { kind: 'ban_started'; at: number; banId: string; expiresAt: number }
+	// A player contested the started game (mpapi_contest); the run is not over yet.
+	| {
+			kind: 'contest'
+			at: number
+			runId: string
+			code: string
+			by: string
+			against: string
+			lobbyKind: LobbyKind
+	  }
 
 // The rating board a ranked run counted on.
 export interface RatingBoard {
@@ -99,7 +112,7 @@ export interface PulledRun {
 	key: string
 	kind: 'run'
 	at: number
-	run: RunRecord & { logChecks?: { [userId: string]: string } }
+	run: RunRecord & { logChecks?: { [userId: string]: string }; logGaps?: { [userId: string]: number } }
 	// userId -> the stored log ({lines or legacy events, eventCount, truncated, carbonHash, check}).
 	logs: { [userId: string]: unknown }
 	rating: RatingBoard | null
@@ -132,7 +145,26 @@ export interface PulledNotice {
 	version: number
 }
 
-export type PulledEntry = PulledRun | PulledChat | PulledForfeit | PulledNotice
+export interface PulledContest {
+	key: string
+	kind: 'contest'
+	at: number
+	runId: string
+	code: string
+	by: string
+	against: string
+	lobbyKind: LobbyKind
+}
+
+export interface PulledBanStarted {
+	key: string
+	kind: 'ban_started'
+	at: number
+	banId: string
+	expiresAt: number
+}
+
+export type PulledEntry = PulledRun | PulledChat | PulledForfeit | PulledNotice | PulledContest | PulledBanStarted
 
 function expandRun(nk: nkruntime.Nakama, key: string, entry: Extract<MirrorEntry, { kind: 'run' }>): PulledRun | null {
 	const runs = nk.storageRead([{ collection: RUNS_COLLECTION, key: entry.runId, userId: SYSTEM_USER_ID }])
@@ -199,6 +231,12 @@ export function pullEntries(
 			entries.push({ key: object.key, kind: 'chat', at: entry.at, line: entry.line })
 		} else if (entry.kind === 'forfeit' || entry.kind === 'notice') {
 			userIds[entry.userId] = true
+			entries.push({ key: object.key, ...entry })
+		} else if (entry.kind === 'ban_started') {
+			entries.push({ key: object.key, ...entry })
+		} else if (entry.kind === 'contest') {
+			userIds[entry.by] = true
+			userIds[entry.against] = true
 			entries.push({ key: object.key, ...entry })
 		} else {
 			dropped.push(object.key)

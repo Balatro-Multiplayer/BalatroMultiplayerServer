@@ -26,6 +26,8 @@ export async function banInNakama(ban: BanRecord): Promise<boolean> {
 		type: ban.banType,
 		banId: ban.id,
 		expiresAt: ban.expiresAt ? ban.expiresAt.getTime() : null,
+		// Set while the clock has not started: Nakama starts it when the player is told.
+		durationMs: ban.expiresAt ? null : (ban.durationMs ?? null),
 		reason: ban.reason,
 	})
 	if (!result.ok) console.warn(`[nakama] Ban ${ban.id} not applied: ${result.error}`)
@@ -47,6 +49,57 @@ export async function notifyWarnedInNakama(
 		persistent: true,
 	})
 	if (!result.ok) console.warn(`[nakama] Warning for ${playerId} not sent: ${result.error}`)
+	return result.ok
+}
+
+// Tells the player their appeal was decided (admin_punishment_notify). Nakama
+// sends it once per appeal.
+export async function notifyAppealDecidedInNakama(decided: {
+	playerId: string
+	appealId: string
+	accepted: boolean
+	target: string
+	result: string | null
+}): Promise<boolean> {
+	const userId = await nakamaUserIdOf(decided.playerId)
+	if (!userId) return false
+	const result = await callNakamaRpc('admin_punishment_notify', {
+		userId,
+		kind: 'appeal_decided',
+		key: decided.appealId,
+		params: { accepted: decided.accepted, target: decided.target, result: decided.result },
+	})
+	if (!result.ok) console.warn(`[nakama] Appeal ${decided.appealId} decision not sent: ${result.error}`)
+	return result.ok
+}
+
+// Tells the player their ban ended (admin_punishment_notify). Nakama sends it
+// once per ban, so a repeat after a failure is safe. A player with no Nakama
+// account has nobody to tell: that counts as done when Nakama is on.
+export async function notifyBanEndedInNakama(ban: {
+	id: string
+	playerId: string
+	banType: string
+}): Promise<boolean> {
+	if (!isNakamaAdminEnabled()) return false
+	const userId = await nakamaUserIdOf(ban.playerId)
+	if (!userId) return true
+	const result = await callNakamaRpc('admin_punishment_notify', {
+		userId,
+		kind: 'punishment_ended',
+		key: ban.id,
+		params: { ban: ban.banType },
+	})
+	if (!result.ok) console.warn(`[nakama] Ban ${ban.id} end not sent, will retry: ${result.error}`)
+	return result.ok
+}
+
+// The "action was taken" Notification for the player who made a report.
+export async function tellReportActionInNakama(reporterId: string): Promise<boolean> {
+	const userId = await nakamaUserIdOf(reporterId)
+	if (!userId) return false
+	const result = await callNakamaRpc('admin_report_action', { userId })
+	if (!result.ok) console.warn(`[nakama] Report action for ${reporterId} not sent: ${result.error}`)
 	return result.ok
 }
 
@@ -173,5 +226,15 @@ export async function kickFromNakamaLobby(code: string, playerId: string, reason
 export async function closeNakamaLobby(code: string): Promise<boolean> {
 	if (!isNakamaAdminEnabled()) return false
 	const result = await callNakamaRpc('admin_lobby_close', { code })
+	return result.ok
+}
+
+// Tells the other players of a match that its Contest was withdrawn and what
+// their result is (nakama notification/contest_withdrawn.ts). Best effort.
+export async function notifyContestWithdrawnInNakama(runId: string, contesterPlayerId: string): Promise<boolean> {
+	const contesterId = await nakamaUserIdOf(contesterPlayerId)
+	if (!contesterId) return false
+	const result = await callNakamaRpc('admin_contest_withdrawn', { runId, contesterId })
+	if (!result.ok) console.warn(`[contests] Could not tell the players of run ${runId} about the withdraw: ${result.error}`)
 	return result.ok
 }

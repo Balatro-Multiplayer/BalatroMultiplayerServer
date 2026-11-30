@@ -8,11 +8,12 @@
 import type { MatchEditSummary } from '../ratings/match-edit.service.js'
 import { heldByOther } from './claim.js'
 import { type QueueCommand, type SanctionCommand, banTypeOf, parseCommand, presetOf } from './command.js'
+import { clockedBan } from '../webadmin/ban-clock.js'
 import { expiresAtOf } from './durations.js'
 import { type ChatLabel, type DismissLabel, labelOfAction } from './flagged-chat.js'
 import { type OverturnPlan, type Placement, planContestOverturn, planOverturn, ratedPlacements } from './overturn.js'
 import { type AppliedStep, type Ladder, type LadderStep, type Strike, judgePunishment } from '../strikes/ladder.js'
-import { mayLiftBan, permissionFor } from './permissions.js'
+import { isWithdrawn, mayLiftBan, permissionFor } from './permissions.js'
 import { type QueueRefusal, type QueueResult, refuse } from './refusals.js'
 import { type Target, type TargetSources, pickTarget, targetsOf } from './targets.js'
 import type { WarningSource } from '../../shared/service-queue/items.js'
@@ -37,6 +38,7 @@ export interface QueueItem {
 	status: string
 	claimedBy: string | null
 	claimedUntil: Date | null
+	resolutionAction?: string | null
 	// What the item was raised with (types.ts ItemContext); the queue rows carry it.
 	context?: unknown
 }
@@ -49,8 +51,10 @@ export interface Staff {
 export interface BanRow {
 	id: string
 	playerId: string
-	banType: 'chat' | 'queue' | 'account'
+	banType: 'chat' | 'queue' | 'account' | 'username'
 	expiresAt: Date | null
+	// The length of a timed ban; its end is set when the player is first told.
+	durationMs: number | null
 	reason: string
 	issuedBy: string
 	issuedAt: Date
@@ -64,6 +68,8 @@ export interface GameRef {
 	runId: string
 	matchmade: boolean
 	ranked: boolean
+	// The edit decides a contest, so Nakama tells its players with the contest wording.
+	decidesContest?: boolean
 }
 
 export type VoidResult =
@@ -88,6 +94,8 @@ export interface DispatcherDeps<Tx> {
 	originalResultOf(game: GameRef): Promise<Placement[]>
 	flaggedPlayersOf(runId: string): Promise<Set<string>>
 	voidGame(game: GameRef): Promise<VoidResult>
+	// A contest with no result to rate counts for nobody: tell its players, once.
+	tellContestVoided(game: GameRef): Promise<boolean>
 	overturnGame(game: GameRef, placements: (Placement & { rated?: boolean })[]): Promise<OverturnResult>
 
 	transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T>
@@ -101,7 +109,7 @@ export interface DispatcherDeps<Tx> {
 	): Promise<void>
 	insertBan(
 		tx: Tx,
-		ban: { playerId: string; banType: BanRow['banType']; expiresAt: Date | null; issuedBy: string; reason: string },
+		ban: { playerId: string; banType: BanRow['banType']; expiresAt: Date | null; durationMs: number | null; issuedBy: string; reason: string },
 	): Promise<BanRow>
 	liftBan(tx: Tx, playerId: string, banId: string, liftedBy: string): Promise<BanRow | null>
 	// The staff log write (shared/staff-log/actions.ts), in the action's transaction.
@@ -130,6 +138,8 @@ export interface DispatcherDeps<Tx> {
 	banInNakama(ban: BanRow): Promise<boolean>
 	liftBanInNakama(playerId: string, banId: string): Promise<boolean>
 	notifyWarned(playerId: string, payload: { message: string; itemType: WarningSource; warnedAt: number }): Promise<boolean>
+	// A punishment on a report's item: tell its reporter once (the report keeps the mark).
+	tellReporterOfAction(item: QueueItem): Promise<boolean>
 	rescore(item: QueueItem, playerIds: string[]): Promise<void>
 }
 
@@ -145,6 +155,7 @@ const LOGGED_AS: Record<Exclude<ActionKey, 'note'>, StaffAction> = {
 	chat_mute: 'chat_ban',
 	queue_ban: 'queue_ban',
 	account_ban: 'account_ban',
+	username_ban: 'username_ban',
 	void: 'void',
 	overturn: 'overturn',
 	reopen: 'reopen',
@@ -201,6 +212,9 @@ export function createDispatcher<Tx>(deps: DispatcherDeps<Tx>) {
 		if (!parsed.ok) return refuse({ code: 'invalid_body', ...parsed.refusal })
 		const command = parsed.value
 
+		// A withdrawn item takes only a note (and an admin's unban): the player took it back.
+		if (isWithdrawn(item) && action !== 'note' && action !== 'unban') return refuse({ code: 'withdrawn' })
+
 		const permission = permissionFor(action, { itemType, status }, staff.role, presetOf(command))
 		if (!permission.ok) {
 			if (permission.refusal === 'wrong_status') return refuse({ code: 'wrong_status', status })
@@ -236,6 +250,7 @@ export function createDispatcher<Tx>(deps: DispatcherDeps<Tx>) {
 				case 'chat_mute':
 				case 'queue_ban':
 				case 'account_ban':
+				case 'username_ban':
 					return await sanction(item, itemType, command, actor, now, log)
 				case 'unban':
 					return await unban(item, staff, command, actor, now, log)
@@ -408,8 +423,18 @@ export function createDispatcher<Tx>(deps: DispatcherDeps<Tx>) {
 		const delivered = await deps
 			.notifyWarned(target.playerId, { message: command.message, itemType, warnedAt: now.getTime() })
 			.catch(() => false)
+		await tellReporter(item, itemType, target)
 		await deps.rescore(item, [target.playerId])
 		return done(item, 'warn', { warningId: warning.id, delivered })
+	}
+
+	// After the commit: a punishment on a report's item tells the reporter,
+	// unless the reporter is the one punished (a false report).
+	async function tellReporter(item: QueueItem, itemType: ItemType, target: Target): Promise<void> {
+		if (itemType !== 'report') return
+		const sources = await deps.sourcesOf(item).catch(() => null)
+		if (!sources?.report || sources.report.reporterId === target.playerId) return
+		await deps.tellReporterOfAction(item).catch(() => false)
 	}
 
 	async function sanction(
@@ -422,15 +447,17 @@ export function createDispatcher<Tx>(deps: DispatcherDeps<Tx>) {
 	): Promise<QueueResult<ActionOutcome>> {
 		const target = await targetFor(item, command.targetPlayerId)
 		const banType = banTypeOf(command)
-		const expiresAt = expiresAtOf(command.duration, now)
-		// An account ban is on no ladder.
+		const duration = command.action === 'username_ban' ? 'permanent' : command.duration
+		// A timed ban keeps its length; its end is set when the player is told.
+		const { expiresAt, durationMs } = clockedBan(banType, expiresAtOf(duration, now), now)
+		// An account ban and a username ban are on no ladder.
 		const strike =
-			command.action === 'account_ban'
+			command.action === 'account_ban' || command.action === 'username_ban'
 				? null
 				: await judged(
 						target.playerId,
 						command.ladder ?? (command.action === 'chat_mute' ? 'chat' : 'play'),
-						command.duration,
+						duration,
 						command.deviationReason,
 						now,
 					)
@@ -441,6 +468,7 @@ export function createDispatcher<Tx>(deps: DispatcherDeps<Tx>) {
 				playerId: target.playerId,
 				banType,
 				expiresAt,
+				durationMs,
 				issuedBy: actor,
 				reason: command.reason,
 			})
@@ -459,7 +487,7 @@ export function createDispatcher<Tx>(deps: DispatcherDeps<Tx>) {
 				target,
 				banId: row.id,
 				banType,
-				duration: command.duration,
+				duration,
 				expiresAt,
 				...(strike ? { strike } : {}),
 				...(settled ? settled.detail : {}),
@@ -467,6 +495,7 @@ export function createDispatcher<Tx>(deps: DispatcherDeps<Tx>) {
 			return row
 		})
 		const delivered = await deps.banInNakama(ban).catch(() => false)
+		await tellReporter(item, itemType, target)
 		await deps.rescore(item, [target.playerId])
 		return done(item, command.action, { ban, delivered })
 	}
@@ -505,6 +534,10 @@ export function createDispatcher<Tx>(deps: DispatcherDeps<Tx>) {
 		return done(item, 'unban', { liftedBan: lifted, delivered })
 	}
 
+	function decidingContest(game: GameRef, itemType: ItemType): GameRef {
+		return itemType === 'contest' ? { ...game, decidesContest: true } : game
+	}
+
 	async function voidItem(
 		item: QueueItem,
 		itemType: ItemType,
@@ -513,8 +546,9 @@ export function createDispatcher<Tx>(deps: DispatcherDeps<Tx>) {
 		now: Date,
 		log: LogFn,
 	): Promise<QueueResult<ActionOutcome>> {
-		const game = await deps.gameOf(item)
-		if (!game) return refuse({ code: 'source_missing' })
+		const found = await deps.gameOf(item)
+		if (!found) return refuse({ code: 'source_missing' })
+		const game = decidingContest(found, itemType)
 		let rerated = false
 		let edit: MatchEditSummary | undefined
 		// A private game has no matchmade record and no ratings: nothing to undo.
@@ -545,10 +579,11 @@ export function createDispatcher<Tx>(deps: DispatcherDeps<Tx>) {
 		now: Date,
 		log: LogFn,
 	): Promise<QueueResult<ActionOutcome>> {
-		const [conflict, game] = await Promise.all([
+		const [conflict, found] = await Promise.all([
 			itemType === 'contest' ? null : deps.conflictOf(item),
 			deps.gameOf(item),
 		])
+		const game = found && decidingContest(found, itemType)
 		if (!game || (itemType !== 'contest' && !conflict)) return refuse({ code: 'source_missing' })
 		// A contest names the winner; a conflict names the report that stands.
 		const plan: OverturnPlan = conflict
@@ -576,8 +611,9 @@ export function createDispatcher<Tx>(deps: DispatcherDeps<Tx>) {
 		item: QueueItem,
 		how: ContestSettlement,
 	): Promise<{ ok: true; detail: { settled: ContestSettlement; runId: string } } | { ok: false; refusal: QueueRefusal }> {
-		const game = await deps.gameOf(item)
-		if (!game) return { ok: false, refusal: { code: 'source_missing' } }
+		const found = await deps.gameOf(item)
+		if (!found) return { ok: false, refusal: { code: 'source_missing' } }
+		const game = decidingContest(found, 'contest')
 		const detail = { settled: how, runId: game.runId }
 		// Only a matchmade game has ratings to settle.
 		if (!game.matchmade) return { ok: true, detail }
@@ -590,7 +626,11 @@ export function createDispatcher<Tx>(deps: DispatcherDeps<Tx>) {
 		}
 		const original = await deps.originalResultOf(game)
 		// Nobody reported before the contest: there is no result to rate.
-		if (original.length < 2) return { ok: true, detail }
+		if (original.length < 2) {
+			if (!(await deps.tellContestVoided(game)))
+				return { ok: false, refusal: { code: 'nakama_failed', reason: 'the players could not be told' } }
+			return { ok: true, detail }
+		}
 		const flagged = game.ranked ? await deps.flaggedPlayersOf(game.runId) : new Set<string>()
 		const result = await deps.overturnGame(game, ratedPlacements(original, flagged, game.ranked))
 		if (result.kind === 'failed') return { ok: false, refusal: { code: 'nakama_failed', reason: result.reason } }

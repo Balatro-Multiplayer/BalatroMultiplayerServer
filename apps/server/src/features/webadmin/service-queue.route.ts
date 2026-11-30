@@ -10,6 +10,7 @@ import {
 	listAutomaticGroups,
 	listItemEvents,
 	listServiceQueueItems,
+	countClaimedByOthers,
 	openCountsByType,
 	recordItemEvent,
 	viewedSince,
@@ -20,8 +21,8 @@ import { MAX_PAGE, queryInt } from '../../shared/utils/query-int.js'
 import { activeClaimant } from '../service-queue/claim.js'
 import { evidenceOf, subjectCard } from '../service-queue/evidence/assemble.js'
 import type { QueueLane } from '../service-queue/lanes.js'
-import { allowedActionsFor } from '../service-queue/permissions.js'
-import { claim, dismissAutomaticItemsOf, release, serviceQueueDispatcher } from '../service-queue/queue.service.js'
+import { allowedActionsFor, itemTypesVisibleTo } from '../service-queue/permissions.js'
+import { claim, dismissAutomaticItemsOf, dismissListedAutomaticItems, release, serviceQueueDispatcher } from '../service-queue/queue.service.js'
 import { type QueueRefusal, httpOf } from '../service-queue/refusals.js'
 import { staffOf } from '../service-queue/staff.js'
 import { targetsOf } from '../service-queue/targets.js'
@@ -94,22 +95,29 @@ router.get('/service-queue', async (req, res, next) => {
 			typeof req.query.subject === 'string' && req.query.subject.trim() ? req.query.subject.trim() : undefined
 		const olderThanHours = queryInt(req.query.olderThanHours, 0, 0, 24 * 365)
 		const claimedByMe = req.query.claimedByMe === '1' || req.query.claimedByMe === 'true'
+		const hideClaimed = req.query.hideClaimed === '1' || req.query.hideClaimed === 'true'
 		const now = new Date()
+		const staff = await staffOf(req)
+		if (!staff) return sendRefusal(res, { code: 'forbidden' })
+		const visibleTypes = itemTypesVisibleTo(staff.role)
 
-		const [{ items, total }, counts] = await Promise.all([
+		const [{ items, total }, counts, claimedByOthers] = await Promise.all([
 			listServiceQueueItems({
 				page,
 				limit,
 				itemType,
 				lane,
+				itemTypes: visibleTypes,
 				status,
 				subject,
-				claimedBy: claimedByMe ? req.player!.playerId : undefined,
+				claimedBy: claimedByMe ? staff.playerId : undefined,
+				hideClaimedFrom: hideClaimed ? staff.playerId : undefined,
 				olderThanMs: olderThanHours > 0 ? olderThanHours * 60 * 60 * 1000 : undefined,
 				sort,
 				now,
 			}),
-			openCountsByType(),
+			openCountsByType(visibleTypes),
+			countClaimedByOthers(staff.playerId, now, visibleTypes),
 		])
 		const names = await actorNames(items.map((item) => activeClaimant(item, now)))
 		res.json({
@@ -119,6 +127,7 @@ router.get('/service-queue', async (req, res, next) => {
 			limit,
 			pages: Math.ceil(total / limit),
 			counts,
+			claimedByOthers,
 		})
 	} catch (err) {
 		next(err)
@@ -151,6 +160,33 @@ router.post('/service-queue/automatic/:playerId/dismiss', async (req, res, next)
 	}
 })
 
+// Dismisses the automatic items the rail shows, with one note.
+const MAX_BULK_DISMISS = 100
+
+router.post('/service-queue/automatic/dismiss', async (req, res, next) => {
+	try {
+		const staff = await staffOf(req)
+		if (!staff) return sendRefusal(res, { code: 'forbidden' })
+		const reason = typeof req.body?.reason === 'string' ? req.body.reason : ''
+		const itemIds: unknown = req.body?.itemIds
+		if (
+			!Array.isArray(itemIds) ||
+			itemIds.length === 0 ||
+			itemIds.length > MAX_BULK_DISMISS ||
+			!itemIds.every((id) => Number.isInteger(id) && id > 0)
+		)
+			return res.status(400).json({ error: 'A list of item ids is required', code: 'item_ids_required' })
+		const result = await dismissListedAutomaticItems(itemIds as number[], staff, reason)
+		if (!result.ok) return res.status(400).json({ error: 'A reason is required', code: result.error })
+		console.log(
+			`[webadmin] ${staff.role}:${staff.playerId} dismissed ${result.dismissed} of ${itemIds.length} listed automatic items`,
+		)
+		res.json(result)
+	} catch (err) {
+		next(err)
+	}
+})
+
 router.get('/service-queue/:id', async (req, res, next) => {
 	try {
 		const id = itemIdOf(req.params.id)
@@ -171,7 +207,11 @@ router.get('/service-queue/:id', async (req, res, next) => {
 			subject,
 			evidence,
 			allowedActions: allowedActionsFor(
-				{ itemType: item.itemType as ItemType, status: item.status as ItemStatus },
+				{
+					itemType: item.itemType as ItemType,
+					status: item.status as ItemStatus,
+					resolutionAction: item.resolutionAction,
+				},
 				staff.role,
 			),
 			role: staff.role,

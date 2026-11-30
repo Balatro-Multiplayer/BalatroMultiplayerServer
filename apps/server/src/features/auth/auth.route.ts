@@ -11,7 +11,7 @@ import {
 	setNakamaAvatar,
 } from '../../infrastructure/nakama/avatar-sync.js'
 import { listAppealsOf } from '../../infrastructure/gateways/appeal.gateway.js'
-import { listBans } from '../../infrastructure/gateways/ban.gateway.js'
+import { banNameWhileBanned, listBans } from '../../infrastructure/gateways/ban.gateway.js'
 import { listWarnings } from '../../infrastructure/gateways/warning.gateway.js'
 import { networkBanIdsAt } from '../../infrastructure/nakama/moderation-sync.js'
 import {
@@ -28,6 +28,7 @@ import type { SubmitRefusal } from '../appeals/appeals.service.js'
 import { appealService } from '../appeals/appeals.deps.js'
 import { appealStateOf, buildPunishmentList } from '../punishments/player-punishments.js'
 import { discordLinkService } from '../nakama/discord-link.js'
+import { webLoginLinks } from '../nakama/web-login-link.js'
 import type { AuthService } from './auth.service.js'
 import { getDiscordAuthUrl, validateDiscordCode } from './discord.js'
 import { signTosPendingToken, verifyTosPendingToken } from './jwt.js'
@@ -62,7 +63,27 @@ function appealRefusalHttp(refusal: SubmitRefusal): { status: number; body: Reco
 	}
 }
 
-function playerPayload(session: PlayerSession) {
+// Under a username ban the player sees the Ban name for every name of theirs.
+// usernameBanned lets the page say why.
+function withBanName<T extends { steamName: string; displayName: string; discordUsername: string | null }>(
+	player: T,
+	banName: string | null,
+): T & { usernameBanned: boolean } {
+	if (!banName) return { ...player, usernameBanned: false }
+	return {
+		...player,
+		steamName: banName,
+		displayName: banName,
+		discordUsername: player.discordUsername ? banName : null,
+		usernameBanned: true,
+	}
+}
+
+async function playerPayload(session: PlayerSession) {
+	return withBanName(plainPlayerPayload(session), await banNameWhileBanned(session.playerId))
+}
+
+function plainPlayerPayload(session: PlayerSession) {
 	return {
 		id: session.playerId,
 		steamName: session.steamName,
@@ -169,24 +190,51 @@ export function createAuthRouter(service: AuthService): Router {
 		}
 	})
 
+	// {code} -> {token, path} or {tosToken, path}: the game's one-time login
+	// link (features/nakama/web-login-link.ts). The code works once.
+	router.post('/link-login', async (req, res, next) => {
+		try {
+			const code = req.body?.code
+			const target = typeof code === 'string' ? webLoginLinks.consume(code) : null
+			const login = target ? await service.authenticateNakamaUser(target.nakamaUserId) : null
+			if (!target || !login) {
+				res.status(401).json({ error: 'This login link has expired or was already used', code: 'link_invalid' })
+				return
+			}
+			const gate = tosGate(login.session)
+			if (gate) {
+				res.json({ tosToken: gate.token, path: target.path })
+				return
+			}
+			res.json({ token: login.token, path: target.path })
+		} catch (err) {
+			next(err)
+		}
+	})
+
 	router.get('/me', authenticate, async (req, res, next) => {
 		try {
 			const jwt = req.player!
 			const dbPlayer = await findPlayerById(jwt.playerId)
-			res.json({
-				id: jwt.playerId,
-				steamName: jwt.steamName,
-				displayName: jwt.displayName ?? jwt.steamName,
-				useDiscordName: jwt.useDiscordName ?? false,
-				preferredJoker: jwt.preferredJoker ?? null,
-				discordLinked: jwt.discordIdHash != null,
-				discordUsername: jwt.discordUsername ?? null,
-				privileges: effectivePrivileges(
-					jwt.playerId,
-					dbPlayer?.privileges ?? [],
+			res.json(
+				withBanName(
+					{
+						id: jwt.playerId,
+						steamName: jwt.steamName,
+						displayName: jwt.displayName ?? jwt.steamName,
+						useDiscordName: jwt.useDiscordName ?? false,
+						preferredJoker: jwt.preferredJoker ?? null,
+						discordLinked: jwt.discordIdHash != null,
+						discordUsername: jwt.discordUsername ?? null,
+						privileges: effectivePrivileges(
+							jwt.playerId,
+							dbPlayer?.privileges ?? [],
+						),
+						isOwner: isOwner(jwt.playerId),
+					},
+					await banNameWhileBanned(jwt.playerId),
 				),
-				isOwner: isOwner(jwt.playerId),
-			})
+			)
 		} catch (err) {
 			next(err)
 		}
@@ -274,7 +322,7 @@ export function createAuthRouter(service: AuthService): Router {
 
 			res.json({
 				token,
-				player: playerPayload(session),
+				player: await playerPayload(session),
 			})
 		} catch (err) {
 			next(err)
@@ -357,7 +405,7 @@ export function createAuthRouter(service: AuthService): Router {
 
 			res.json({
 				token,
-				player: playerPayload(session),
+				player: await playerPayload(session),
 			})
 		} catch (err) {
 			next(err)
@@ -380,7 +428,7 @@ export function createAuthRouter(service: AuthService): Router {
 
 			res.json({
 				token,
-				player: playerPayload(session),
+				player: await playerPayload(session),
 			})
 		} catch (err) {
 			next(err)
@@ -405,7 +453,7 @@ export function createAuthRouter(service: AuthService): Router {
 
 				res.json({
 					token,
-					player: playerPayload(session),
+					player: await playerPayload(session),
 				})
 			} catch (err) {
 				next(err)
@@ -421,7 +469,7 @@ export function createAuthRouter(service: AuthService): Router {
 			if (session.chatBlocked)
 				throw new AppError('Chat access is permanently restricted', 403)
 			if (session.chatEnabled) {
-				res.json({ player: playerPayload(session) })
+				res.json({ player: await playerPayload(session) })
 				return
 			}
 
@@ -429,7 +477,7 @@ export function createAuthRouter(service: AuthService): Router {
 			session.chatEnabled = true
 			session.chatBlocked = false
 
-			res.json({ player: playerPayload(session) })
+			res.json({ player: await playerPayload(session) })
 		} catch (err) {
 			next(err)
 		}
@@ -468,7 +516,7 @@ export function createAuthRouter(service: AuthService): Router {
 
 			res.json({
 				token,
-				player: playerPayload(session),
+				player: await playerPayload(session),
 			})
 		} catch (err) {
 			next(err)

@@ -6,13 +6,14 @@ import achievementsRouter from './achievements.route.js'
 import archivesRouter from './archives.route.js'
 import blogRouter from './blog.route.js'
 import chatLabelsRouter from './chat-labels.route.js'
-import chatLogsRouter from './chat-logs.route.js'
 import configRouter from './config.route.js'
 import forfeitReconciliationRouter from './forfeit-reconciliation.route.js'
+import presetReasonsRouter from './preset-reasons.route.js'
 import launcherReleasesRouter from './launcher-releases.route.js'
 import lobbiesRouter from './lobbies.route.js'
 import matchConflictsRouter from './match-conflicts.route.js'
 import matchEditRouter from './match-edit.route.js'
+import matchStaffRouter from './match-staff.route.js'
 import matchesRouter from './matches.route.js'
 import modsRouter from './mods.route.js'
 import playerPageRouter from './player-page.route.js'
@@ -46,12 +47,12 @@ const admin = roleGuard('admin')
 router.use(webAdmin)
 router.use(playersRouter)
 router.use(playerPageRouter)
-router.use(chatLogsRouter)
 router.use('/chat-labels', admin)
 router.use(chatLabelsRouter)
 router.use(reportsRouter)
 router.use(seasonsRouter)
 router.use(matchesRouter)
+router.use(matchStaffRouter)
 router.use(matchEditRouter)
 router.use(lobbiesRouter)
 router.use(matchConflictsRouter)
@@ -60,6 +61,7 @@ router.use('/launcher-releases', admin)
 router.use(launcherReleasesRouter)
 router.use('/config', admin)
 router.use(configRouter)
+router.use(presetReasonsRouter)
 router.use('/mods', admin)
 router.use(modsRouter)
 router.use(blogRouter)

@@ -11,8 +11,9 @@ import {
 } from '../../infrastructure/gateways/forfeit-reconciliation.gateway.js'
 import { saveChatLabels } from '../../infrastructure/gateways/flagged-chat.gateway.js'
 import { getMatchConflict, setMatchConflictStatus } from '../../infrastructure/gateways/match-conflict.gateway.js'
+import { listContestsOfRun } from '../../infrastructure/gateways/contest.gateway.js'
 import { findPlayerById } from '../../infrastructure/gateways/player.gateway.js'
-import { getReportById, setReportStatus } from '../../infrastructure/gateways/report.gateway.js'
+import { clearReporterTold, getReportById, markReporterTold, setReportStatus } from '../../infrastructure/gateways/report.gateway.js'
 import {
 	type ServiceQueueItemRecord,
 	claimItem,
@@ -30,15 +31,21 @@ import { recordStaffAction } from '../../infrastructure/gateways/staff-log.gatew
 import { insertStrike, ladderStateOf } from '../../infrastructure/gateways/strike.gateway.js'
 import { insertWarning } from '../../infrastructure/gateways/warning.gateway.js'
 import { callNakamaRpc } from '../../infrastructure/nakama/admin-client.js'
-import { banInNakama, liftBanInNakama, notifyWarnedInNakama } from '../../infrastructure/nakama/moderation-sync.js'
+import {
+	banInNakama,
+	liftBanInNakama,
+	notifyWarnedInNakama,
+	tellReportActionInNakama,
+} from '../../infrastructure/nakama/moderation-sync.js'
 import { matchEditorFor } from '../ratings/match-edit.deps.js'
 import type { MatchEditSummary } from '../ratings/match-edit.service.js'
-import { dismissAutomaticItems } from './automatic.js'
+import { dismissAutomaticItems, dismissListedAutomaticItems as dismissListedItems } from './automatic.js'
+import { tellReporterOnce } from './report-action-notice.js'
 import { decideClaim, decideRelease } from './claim.js'
 import { type DispatcherDeps, type GameRef, type QueueItem, createDispatcher } from './dispatcher.js'
 import type { Placement } from './overturn.js'
 import { type QueueResult, refuse } from './refusals.js'
-import { numericSourceId, parseAntiCheatSourceId } from '../../shared/service-queue/source-ids.js'
+import { numericSourceId, parseAntiCheatSourceId, parseStaffReportSourceId } from '../../shared/service-queue/source-ids.js'
 import { type StaffRole, actorOf, contextOf } from './types.js'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -57,6 +64,8 @@ async function runIdOf(item: QueueItem): Promise<string | null> {
 		case 'anti_cheat':
 			// Rows from before migration 0054 held the bare run id.
 			return parseAntiCheatSourceId(item.sourceId)?.runId ?? item.sourceId
+		case 'staff_report':
+			return parseStaffReportSourceId(item.sourceId)?.runId ?? null
 		default:
 			return null
 	}
@@ -64,7 +73,10 @@ async function runIdOf(item: QueueItem): Promise<string | null> {
 
 export async function gameOf(item: QueueItem): Promise<GameRef | null> {
 	const runId = await runIdOf(item)
-	if (!runId) return null
+	return runId ? gameOfRun(runId) : null
+}
+
+export async function gameOfRun(runId: string): Promise<GameRef> {
 	const [match] = await db
 		.select({ gameMode: matchmakingMatches.gameMode })
 		.from(matchmakingMatches)
@@ -73,17 +85,28 @@ export async function gameOf(item: QueueItem): Promise<GameRef | null> {
 	return { runId, matchmade: !!match, ranked: !!match && match.gameMode.startsWith('ranked:') }
 }
 
-const editMatchOf = matchEditorFor()
+const editMatch = matchEditorFor()
+
+// A decided Contest tells each player: the ones whose Contests stand (in the
+// game or on the website) as contesters, the rest as opponents.
+async function editMatchOf(game: GameRef, request: Parameters<typeof editMatch>[1]) {
+	if (!game.decidesContest || !UUID.test(game.runId)) return editMatch(game, request)
+	const standing = (await listContestsOfRun(game.runId)).filter((c) => c.withdrawnAt === null)
+	return editMatch({ ...game, contesterIds: standing.map((c) => c.contesterId) }, request)
+}
 
 // The new result for the run: one edit that moves only its players' ratings
 // (Nakama first, then the match row and rating rows).
 async function overturnGame(
 	game: GameRef,
 	placements: (Placement & { rated?: boolean })[],
+	// The caller tells the players itself (a withdrawn Contest).
+	options: { silent?: boolean } = {},
 ): Promise<{ kind: 'applied'; rerated: boolean; edit?: MatchEditSummary } | { kind: 'failed'; reason: string }> {
 	const outcome = await editMatchOf(game, {
 		kind: 'result',
 		placements: placements.map(({ playerId, place }) => ({ playerId, place })),
+		...(options.silent ? { silent: true } : {}),
 	})
 	switch (outcome.kind) {
 		case 'edited':
@@ -164,6 +187,10 @@ const deps: DispatcherDeps<DbTransaction> = {
 				return { kind: 'failed', reason: 'the matchmade record is gone' }
 		}
 	},
+	async tellContestVoided(game) {
+		const result = await callNakamaRpc('admin_run_tell_voided', { runId: game.runId })
+		return result.ok
+	},
 	overturnGame,
 
 	transaction: (fn) => db.transaction(fn),
@@ -200,6 +227,16 @@ const deps: DispatcherDeps<DbTransaction> = {
 	banInNakama: (ban) => banInNakama(ban),
 	liftBanInNakama: (playerId, banId) => liftBanInNakama(playerId, banId),
 	notifyWarned: (playerId, payload) => notifyWarnedInNakama(playerId, payload),
+	async tellReporterOfAction(item) {
+		const id = numericSourceId(item.sourceId)
+		const report = id === null ? null : await getReportById(id)
+		if (id === null || !report) return false
+		return tellReporterOnce(
+			{ takeMark: (rid) => markReporterTold(rid, new Date()), giveMarkBack: clearReporterTold, send: tellReportActionInNakama },
+			id,
+			report.reporterId,
+		)
+	},
 	async rescore(item, playerIds) {
 		try {
 			for (const playerId of new Set(playerIds)) await rescoreSubject(playerId)
@@ -212,6 +249,20 @@ const deps: DispatcherDeps<DbTransaction> = {
 }
 
 export const serviceQueueDispatcher = createDispatcher(deps)
+
+// What a withdrawn Contest's forfeit reads and sets on the match.
+export const matchResultDeps = {
+	participantsOf: deps.participantsOf,
+	originalResultOf: deps.originalResultOf,
+	flaggedPlayersOf: deps.flaggedPlayersOf,
+	forfeitGame: async (game: GameRef, placements: (Placement & { rated?: boolean })[]) => {
+		const result = await overturnGame(game, placements, { silent: true })
+		return result.kind === 'applied' ? ({ ok: true } as const) : ({ ok: false, reason: result.reason } as const)
+	},
+}
+
+// Moves an item's source row (report, conflict, forfeit flag) along with the item.
+export const setSourceStatusOf = deps.setSourceStatus
 
 // ---------------------------------------------------------------------------
 // Claims
@@ -275,6 +326,23 @@ export const dismissAutomaticItemsOf = (playerId: string, staff: { playerId: str
 			},
 		},
 		playerId,
+		staff,
+		reason,
+	)
+
+// Dismisses the listed automatic items with one note, each through the normal action path.
+export const dismissListedAutomaticItems = (itemIds: readonly number[], staff: { playerId: string; role: StaffRole }, reason: string) =>
+	dismissListedItems(
+		{
+			async itemTypeOf(itemId) {
+				return (await getServiceQueueItemById(itemId))?.itemType ?? null
+			},
+			async run(itemId, action, who, body) {
+				const result = await serviceQueueDispatcher.run(itemId, action, who, body)
+				return result.ok ? { ok: true } : { ok: false, code: result.refusal.code }
+			},
+		},
+		itemIds,
 		staff,
 		reason,
 	)

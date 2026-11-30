@@ -211,6 +211,13 @@ export const reports = pgTable('reports', {
 	// Submitter-added detail from their scoped /reports/:id status page (§15.5),
 	// kept distinct from `message` (the in-game submission-time note).
 	additionalDetail: text('additional_detail'),
+	// Set once, when the game's one-time page for this report is first opened.
+	// Later opens of the plain address show only "Submitted".
+	pageOpenedAt: timestamp('page_opened_at', { withTimezone: true }),
+	// Set when the reporter withdrew it before staff decided.
+	withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
+	// Set once, when the reporter was told staff acted on the player they reported.
+	reporterToldAt: timestamp('reporter_told_at', { withTimezone: true }),
 	createdAt: timestamp('created_at', { withTimezone: true })
 		.notNull()
 		.defaultNow(),
@@ -219,6 +226,34 @@ export const reports = pgTable('reports', {
 	index('reports_reported_idx').on(t.reportedId),
 	index('reports_reporter_idx').on(t.reporterId),
 ])
+
+// A player's Contest of a match: made in the game, or from the website after
+// the match. A match has one queue item (service_queue_items, type 'contest',
+// source_id = run id) and this table holds every Contest it carries, one per
+// player.
+export const contests = pgTable(
+	'contests',
+	{
+		id: integer('id').primaryKey().generatedAlwaysAsIdentity(),
+		runId: varchar('run_id', { length: 36 }).notNull(),
+		// 'in_game' | 'website'
+		kind: varchar('kind', { length: 16 }).notNull(),
+		contesterId: uuid('contester_id')
+			.notNull()
+			.references(() => players.id),
+		// The player contested in the game; null for a website Contest.
+		againstId: uuid('against_id').references(() => players.id),
+		// 'stalling' | 'rule_breaking' | 'other', set on the Contest page.
+		reason: varchar('reason', { length: 16 }),
+		detail: text('detail'),
+		// Set once, when the Contest's one-time page is first opened.
+		pageOpenedAt: timestamp('page_opened_at', { withTimezone: true }),
+		// Set when the contester withdrew it before staff decided.
+		withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
+		createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+	},
+	(t) => [uniqueIndex('contests_run_contester_idx').on(t.runId, t.contesterId)],
+)
 
 // Chat messages saved when a lobby receives a report.
 // Contains the buffered history at report time plus all subsequent messages.
@@ -484,6 +519,8 @@ export const appeals = pgTable(
 		outcome: varchar('outcome', { length: 16 }),
 		decidedBy: text('decided_by'),
 		decidedAt: timestamp('decided_at', { withTimezone: true }),
+		// When Nakama confirmed the player's decision Notification.
+		notifiedAt: timestamp('notified_at', { withTimezone: true }),
 		createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 	},
 	(t) => [
@@ -595,7 +632,119 @@ export const seasons = pgTable('seasons', {
 	startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
 	endsAt: timestamp('ends_at', { withTimezone: true }).notNull(),
 	endedAt: timestamp('ended_at', { withTimezone: true }),
+	// When Nakama confirmed it told the ranked players how the season ended.
+	endNotifiedAt: timestamp('end_notified_at', { withTimezone: true }),
 })
+
+// Beta Seasons: the ranked seasons of the Discord queue era, before Nakama.
+// They are read-only history, kept apart from `seasons` because rollover and
+// Nakama's carry-over read that table's serial ids as one sequence. Players
+// are known only by `discord_id_hash`, the same value as
+// `players.discord_id_hash`, so a legacy row links to an account when the
+// hashes match (scripts/import-beta-seasons.ts writes these tables).
+export const betaSeasons = pgTable('beta_seasons', {
+	number: integer('number').primaryKey(),
+	name: varchar('name', { length: 64 }).notNull(),
+	startedAt: timestamp('started_at', { withTimezone: true }),
+	endedAt: timestamp('ended_at', { withTimezone: true }),
+})
+
+// One player's final place on one Beta Season board.
+export const betaSeasonStandings = pgTable(
+	'beta_season_standings',
+	{
+		season: integer('season').notNull(),
+		modId: varchar('mod_id', { length: 128 }).notNull(),
+		gameMode: varchar('game_mode', { length: 128 }).notNull(),
+		discordIdHash: text('discord_id_hash').notNull(),
+		// The player's name in the queue bot at the time, shown while no
+		// account has that Discord account linked.
+		name: varchar('name', { length: 128 }).notNull(),
+		rank: integer('rank').notNull(),
+		rating: doublePrecision('rating').notNull(),
+		peakRating: doublePrecision('peak_rating'),
+		wins: integer('wins').notNull(),
+		losses: integer('losses').notNull(),
+		gamesPlayed: integer('games_played').notNull(),
+	},
+	(t) => [
+		primaryKey({
+			columns: [t.season, t.modId, t.gameMode, t.discordIdHash],
+		}),
+		index('beta_standings_board_rank_idx').on(
+			t.season,
+			t.modId,
+			t.gameMode,
+			t.rank,
+		),
+		index('beta_standings_player_idx').on(t.discordIdHash),
+	],
+)
+
+// One player's side of one Beta Season ranked game.
+export const betaSeasonGames = pgTable(
+	'beta_season_games',
+	{
+		season: integer('season').notNull(),
+		modId: varchar('mod_id', { length: 128 }).notNull(),
+		gameMode: varchar('game_mode', { length: 128 }).notNull(),
+		// The source system's game id, unique within a season.
+		matchKey: varchar('match_key', { length: 64 }).notNull(),
+		discordIdHash: text('discord_id_hash').notNull(),
+		playedAt: timestamp('played_at', { withTimezone: true }).notNull(),
+		opponentIdHash: text('opponent_id_hash'),
+		opponentName: varchar('opponent_name', { length: 128 }),
+		result: varchar('result', { length: 8 }).notNull(),
+		ratingAfter: doublePrecision('rating_after'),
+		ratingChange: doublePrecision('rating_change'),
+		deck: varchar('deck', { length: 64 }),
+		stake: varchar('stake', { length: 64 }),
+	},
+	(t) => [
+		primaryKey({ columns: [t.season, t.matchKey, t.discordIdHash] }),
+		index('beta_games_player_idx').on(
+			t.discordIdHash,
+			t.season,
+			t.gameMode,
+			t.playedAt,
+		),
+	],
+)
+
+// Games from the legacy website's uploaded logs, converted to the replay
+// event format. The uploader is keyed by the salted Discord id hash, so a game
+// shows on the live account that has the same Discord account linked. Kept
+// apart from match_run_logs: these never expire and are not anti-cheat input.
+export const legacyGameLogs = pgTable(
+	'legacy_game_logs',
+	{
+		id: integer('id').primaryKey(),
+		discordIdHash: text('discord_id_hash'),
+		ownerName: varchar('owner_name', { length: 128 }),
+		opponentName: varchar('opponent_name', { length: 128 }),
+		startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+		endedAt: timestamp('ended_at', { withTimezone: true }),
+		// False when the log's time zone was a guess.
+		timeExact: boolean('time_exact').notNull(),
+		result: varchar('result', { length: 8 }),
+		deck: varchar('deck', { length: 64 }),
+		stake: varchar('stake', { length: 64 }),
+		seed: varchar('seed', { length: 32 }),
+		betaSeason: integer('beta_season'),
+		betaMatchKey: varchar('beta_match_key', { length: 64 }),
+		ownerEvents: text('owner_events').notNull(),
+		opponentEvents: text('opponent_events'),
+		sharedAt: timestamp('shared_at', { withTimezone: true }),
+	},
+	(t) => [
+		index('legacy_game_logs_owner_idx').on(t.discordIdHash, t.startedAt),
+		index('legacy_game_logs_beta_idx').on(
+			t.discordIdHash,
+			t.betaSeason,
+			t.betaMatchKey,
+		),
+	],
+)
 
 // What the owner's season replay overwrote, kept so the old board can come back
 // (features/ratings/season-replay-apply.service.ts).
@@ -751,7 +900,12 @@ export const playerBans = pgTable(
 			.notNull()
 			.references(() => players.id),
 		banType: text('ban_type').notNull(), // 'chat' | 'queue' | 'account'
-		expiresAt: timestamp('expires_at', { withTimezone: true }), // null = indefinite
+		// null = permanent, or a timed ban whose clock has not started (then
+		// durationMs is set). Nakama starts the clock when the player is first
+		// told and the mirror stores the end here.
+		expiresAt: timestamp('expires_at', { withTimezone: true }),
+		// The length of a timed chat, queue or account ban; null for a permanent one.
+		durationMs: bigint('duration_ms', { mode: 'number' }),
 		issuedBy: text('issued_by').notNull(), // moderator display name or 'system'
 		issuedAt: timestamp('issued_at', { withTimezone: true })
 			.notNull()
@@ -759,6 +913,8 @@ export const playerBans = pgTable(
 		reason: text('reason').notNull().default(''),
 		liftedAt: timestamp('lifted_at', { withTimezone: true }), // set when lifted early
 		liftedBy: text('lifted_by'),
+		// When Nakama confirmed the player's "ban ended" Notification.
+		endNotifiedAt: timestamp('end_notified_at', { withTimezone: true }),
 	},
 	(t) => [index('player_bans_player_idx').on(t.playerId)],
 )
@@ -806,6 +962,10 @@ export const lobbyRuns = pgTable(
 			.notNull()
 			.defaultNow(),
 		finalizedAt: timestamp('finalized_at', { withTimezone: true }),
+		// Each player's joins, leaves and rejoins with the log counts the server held at
+		// the end (RunConnections in features/nakama/mirror.service.ts). Null for a
+		// run mirrored before Nakama kept them.
+		connections: jsonb('connections'),
 	},
 	(t) => [index('lobby_runs_lobby_code_idx').on(t.lobbyCode)],
 )
@@ -1132,3 +1292,13 @@ export const playerStrikes = pgTable(
 	},
 	(t) => [index('player_strikes_player_idx').on(t.playerId, t.ladder)],
 )
+
+// The preset reasons of one queue item type: an ordered list of short notes
+// (features/service-queue/preset-reasons.ts). Seeded by migration 0067.
+export const presetReasons = pgTable('preset_reasons', {
+	itemType: varchar('item_type', { length: 32 }).primaryKey(),
+	reasons: jsonb('reasons').notNull(),
+	updatedAt: timestamp('updated_at', { withTimezone: true })
+		.notNull()
+		.defaultNow(),
+})

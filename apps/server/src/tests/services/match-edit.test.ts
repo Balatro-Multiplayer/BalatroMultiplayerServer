@@ -79,6 +79,25 @@ function setup(row: MatchRow | null, over: Partial<MatchEditDeps> = {}) {
 }
 
 describe('editMatch', () => {
+	it('tells Nakama a contest is being decided', async () => {
+		const deps = setup(match({ status: 'resolved' }))
+		await editMatch(deps, { runId: 'run-1', matchmade: true, decidesContest: true }, { kind: 'void' })
+		expect(deps.editRun).toHaveBeenCalledWith(expect.objectContaining({ decidesContest: true }))
+	})
+
+	it('sends the Nakama ids of the players whose Contests stand', async () => {
+		const deps = setup(match({ status: 'resolved' }))
+		await editMatch(deps, { runId: 'run-1', matchmade: true, decidesContest: true, contesterIds: [B] }, { kind: 'void' })
+		const body = (deps.editRun as ReturnType<typeof vi.fn>).mock.calls[0][0]
+		expect(body.contesters).toEqual([NB])
+	})
+
+	it('does not send decidesContest for an ordinary edit', async () => {
+		const deps = setup(match({ status: 'resolved' }))
+		await editMatch(deps, { runId: 'run-1', matchmade: true }, { kind: 'void' })
+		expect(deps.editRun).toHaveBeenCalledWith(expect.not.objectContaining({ decidesContest: expect.anything() }))
+	})
+
 	it('sets a ranked result: Nakama first with the season, then the rows with the rating changes', async () => {
 		const deps = setup(match())
 		const outcome = await editMatch(

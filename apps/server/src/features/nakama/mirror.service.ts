@@ -16,10 +16,27 @@ import { CHAT_KEEP_MS, EVIDENCE_KEEP_MS } from '../../shared/retention-periods.j
 // What admin_mirror_pull returns
 // ---------------------------------------------------------------------------
 
-export type LogCheck = 'match' | 'mismatch' | 'unavailable'
+// 'incomplete': the stored log has a gap, so its check code was not compared.
+export type LogCheck = 'match' | 'mismatch' | 'unavailable' | 'incomplete'
 // What kind of game an entry came from (nakama review/ranked.ts LobbyKind).
 export type GameKind = 'ranked' | 'casual' | 'private'
 export type FlagReason = 'hash_mismatch' | 'elapsed_time_gate' | 'unverified_log'
+
+export type ConnectionKind =
+	| 'joined'
+	| 'rejoined'
+	| 'left'
+	| 'disconnected'
+	| 'kicked'
+	| 'timed_out'
+	| 'catch_up_limit'
+
+// What lobby_runs.connections holds, with Postgres player ids.
+export interface RunConnections {
+	events: { playerId: string; kind: ConnectionKind; at: number; by?: string; reason?: string }[]
+	// playerId -> the highest log event number the server held at the end.
+	logHeld: { [playerId: string]: number }
+}
 
 export interface NakamaRun {
 	runId: string
@@ -42,6 +59,18 @@ export interface NakamaRun {
 	gameMode?: string
 	lobbyType?: 'public' | 'private'
 	logChecks?: { [userId: string]: LogCheck }
+	// Events each player's log still lacks at the end of the game.
+	logGaps?: { [userId: string]: number }
+	// The highest log event number the server held, per player, at the end.
+	logHeld?: { [userId: string]: number }
+	// Each seat change during the game, in order.
+	presence?: {
+		userId: string
+		kind: ConnectionKind
+		at: number
+		by?: string
+		reason?: string
+	}[]
 	flags?: { [userId: string]: FlagReason }
 	// A ranked run's rating result per player Nakama rated ({} when it rated
 	// nobody: a disputed result).
@@ -58,6 +87,7 @@ export interface NakamaLog {
 	truncated: boolean
 	carbonHash: string | null
 	check: LogCheck
+	gaps?: number
 }
 
 export interface NakamaRating {
@@ -117,7 +147,29 @@ export interface PulledNotice {
 	version: number
 }
 
-export type PulledEntry = PulledRun | PulledChat | PulledForfeit | PulledNotice
+// A player contested a game that is still running (nakama mpapi_contest).
+export interface PulledContest {
+	key: string
+	kind: 'contest'
+	at: number
+	runId: string
+	code: string
+	by: string
+	against: string
+	lobbyKind: GameKind
+}
+
+// A timed ban's clock started in Nakama (nakama moderation/enforce.ts): the end
+// to store on the ban.
+export interface PulledBanStarted {
+	key: string
+	kind: 'ban_started'
+	at: number
+	banId: string
+	expiresAt: number
+}
+
+export type PulledEntry = PulledRun | PulledChat | PulledForfeit | PulledNotice | PulledContest | PulledBanStarted
 
 export interface MirrorPlayer {
 	steamIdHash: string | null
@@ -151,6 +203,7 @@ export interface RunRows {
 		status: 'completed' | 'abandoned' | 'terminated'
 		startedAt: Date
 		finalizedAt: Date
+		connections: RunConnections | null
 	}
 	logs: {
 		runId: string
@@ -210,7 +263,7 @@ export interface RunRows {
 		conflictingPlacements: { playerId: string; place: number }[]
 	}[]
 	// A contested run: a contest service-queue item (Nakama review's hold).
-	contest: { contesterId: string; againstId: string } | null
+	contest: { contesterId: string; againstId: string; at: Date } | null
 }
 
 export function rankedGameModeOf(mode: string): string {
@@ -274,6 +327,23 @@ export interface ForfeitRow {
 	reconnectedAt: Date
 }
 
+// The Contest of a game that is still running: its page can open before the
+// run is stored.
+export interface ContestRow {
+	runId: string
+	contesterId: string
+	againstId: string
+	madeAt: Date
+}
+
+export function contestRowOf(
+	entry: PulledContest,
+	contesterId: string,
+	againstId: string,
+): ContestRow {
+	return { runId: entry.runId, contesterId, againstId, madeAt: new Date(entry.at) }
+}
+
 export function forfeitRowOf(
 	entry: PulledForfeit,
 	playerId: string,
@@ -316,6 +386,30 @@ function flagReasonOf(run: PulledRun['run'], userId: string, log: NakamaLog | un
 	return logCheckOf(run, userId, log) === 'mismatch' ? 'hash_mismatch' : null
 }
 
+// The run's seat changes and held log counts for the staff match view. A
+// player with no Postgres row is left out; a kick by 'server' stays as it is.
+export function connectionsOf(run: NakamaRun, ids: Map<string, string>): RunConnections | null {
+	const events: RunConnections['events'] = []
+	for (const e of run.presence ?? []) {
+		const playerId = ids.get(e.userId)
+		if (!playerId) continue
+		events.push({
+			playerId,
+			kind: e.kind,
+			at: e.at,
+			...(e.by ? { by: ids.get(e.by) ?? e.by } : {}),
+			...(e.reason ? { reason: e.reason } : {}),
+		})
+	}
+	const logHeld: RunConnections['logHeld'] = {}
+	for (const [userId, held] of Object.entries(run.logHeld ?? {})) {
+		const playerId = ids.get(userId)
+		if (playerId) logHeld[playerId] = held
+	}
+	if (events.length === 0 && Object.keys(logHeld).length === 0) return null
+	return { events, logHeld }
+}
+
 // ids maps every Nakama user in the run to their player id.
 export function runRowsOf(entry: PulledRun, ids: Map<string, string>): RunRows {
 	const { run } = entry
@@ -337,7 +431,7 @@ export function runRowsOf(entry: PulledRun, ids: Map<string, string>): RunRows {
 			compressedEvents: compressToBase64(eventsJsonOf(log)),
 			carbonHash: log ? log.carbonHash : null,
 			eventCount: log ? log.eventCount : 0,
-			status: check === 'unavailable' ? 'partial' : 'complete',
+			status: check === 'unavailable' || check === 'incomplete' ? 'partial' : 'complete',
 			flagReason,
 			finalizedAt,
 			expiresAt: new Date(run.endedAt + EVIDENCE_KEEP_MS),
@@ -404,7 +498,7 @@ export function runRowsOf(entry: PulledRun, ids: Map<string, string>): RunRows {
 		conflicts: conflictsOf(run, ids),
 		contest:
 			run.contest && ids.has(run.contest.by) && ids.has(run.contest.against)
-				? { contesterId: pg(run.contest.by), againstId: pg(run.contest.against) }
+				? { contesterId: pg(run.contest.by), againstId: pg(run.contest.against), at: new Date(run.contest.at) }
 				: null,
 		lobbyRun: {
 			id: run.runId,
@@ -417,6 +511,7 @@ export function runRowsOf(entry: PulledRun, ids: Map<string, string>): RunRows {
 			status: runStatusOf(run.status),
 			startedAt: new Date(run.startedAt),
 			finalizedAt,
+			connections: connectionsOf(run, ids),
 		},
 		logs,
 		match,
@@ -536,6 +631,8 @@ export interface MirrorDeps {
 		storeChat(rows: ChatRows): Promise<void>
 		storeForfeit(row: ForfeitRow, lobbyKind: GameKind | null): Promise<void>
 		storeNoticeAcceptance(row: NoticeAcceptanceRow): Promise<void>
+		storeContest(row: ContestRow): Promise<void>
+		storeBanStarted(banId: string, expiresAt: Date): Promise<void>
 	}
 }
 
@@ -608,6 +705,12 @@ export function createMirrorService(deps: MirrorDeps) {
 				} else if (entry.kind === 'forfeit') {
 					const playerId = ids.get(entry.userId)
 					if (playerId) await store.storeForfeit(forfeitRowOf(entry, playerId), entry.lobbyKind ?? null)
+				} else if (entry.kind === 'contest') {
+					const contesterId = ids.get(entry.by)
+					const againstId = ids.get(entry.against)
+					if (contesterId && againstId) await store.storeContest(contestRowOf(entry, contesterId, againstId))
+				} else if (entry.kind === 'ban_started') {
+					await store.storeBanStarted(entry.banId, new Date(entry.expiresAt))
 				} else if (entry.kind === 'notice') {
 					const playerId = ids.get(entry.userId)
 					if (playerId)

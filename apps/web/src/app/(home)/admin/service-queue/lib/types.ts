@@ -12,6 +12,7 @@ export const ITEM_TYPES = [
   'anti_cheat',
   'integrity',
   'appeal',
+  'staff_report',
 ] as const
 export type ItemType = (typeof ITEM_TYPES)[number]
 export const isItemType = (value: unknown): value is ItemType =>
@@ -30,6 +31,7 @@ export type ActionKey =
   | 'chat_mute'
   | 'queue_ban'
   | 'account_ban'
+  | 'username_ban'
   | 'void'
   | 'overturn'
   | 'reopen'
@@ -52,6 +54,7 @@ export type ItemEventKind =
   | 'acted'
   | 'noted'
   | 'reopened'
+  | 'withdrawn'
 
 export interface QueueItem {
   id: number
@@ -88,18 +91,6 @@ export interface ListedItem extends QueueItem {
   subjectOpenItems: number
 }
 
-export interface AutomaticGroup {
-  playerId: string
-  playerName: string | null
-  openItems: number
-  latestItem: {
-    id: number
-    itemType: ItemType
-    summary: string
-    createdAt: string
-  }
-}
-
 export interface QueueList {
   items: ListedItem[]
   total: number
@@ -107,6 +98,8 @@ export interface QueueList {
   limit: number
   pages: number
   counts: Record<ItemType, number>
+  // Open items other staff hold a claim on; the rail does not list them.
+  claimedByOthers: number
 }
 
 export interface AllowedAction {
@@ -126,6 +119,8 @@ export interface BanRow {
   playerId: string
   banType: 'chat' | 'queue' | 'account'
   expiresAt: string | null
+  // The length of a timed ban; its end is set when the player is first told.
+  durationMs?: number | null
   issuedBy: string
   issuedAt: string
   reason: string | null
@@ -234,7 +229,8 @@ export interface ChatLine {
   isFlaggedLine?: boolean
 }
 
-export type LogCheck = 'match' | 'mismatch' | 'unavailable' | string
+// 'incomplete': the stored log has a gap, so its check code was not compared.
+export type LogCheck = 'match' | 'mismatch' | 'unavailable' | 'incomplete' | string
 
 // Nakama's admin_run_get: player ids in here are Nakama user ids.
 export interface NakamaRunView {
@@ -255,6 +251,7 @@ export interface NakamaRunView {
     lobbyType?: string
     flags?: Record<string, string>
     logChecks?: Record<string, LogCheck>
+    logGaps?: Record<string, number>
     overturned?: unknown
   }
   logs: Record<
@@ -264,6 +261,7 @@ export interface NakamaRunView {
       truncated: boolean
       carbonHash: string | null
       check: LogCheck
+      gaps?: number
     }
   >
 }
@@ -295,6 +293,7 @@ export interface ReportEvidence {
     status: string
     message: string | null
     additionalDetail: string | null
+    withdrawnAt: string | null
     createdAt: string
   }
   reporter: MiniCard
@@ -424,6 +423,16 @@ export interface ContestEvidence {
   } | null
   // The result reported before the contest, which a dismiss rates.
   recorded: (Placement & { rated?: boolean })[] | null
+  // Every Contest on the run: from the game or the website.
+  contests: {
+    id: number
+    kind: string
+    contesterId: string
+    reason: string | null
+    detail: string | null
+    createdAt: string
+    withdrawn: boolean
+  }[]
   players: ContestPlayer[]
   run: NakamaRunView | null
   replay: ReplayView | null
@@ -515,6 +524,13 @@ export type TypedEvidence =
   | { itemType: 'anti_cheat'; evidence: AntiCheatEvidence | null }
   | { itemType: 'integrity'; evidence: IntegrityEvidence | null }
   | { itemType: 'appeal'; evidence: AppealEvidence | null }
+  | { itemType: 'staff_report'; evidence: StaffReportEvidence | null }
+
+export interface StaffReportEvidence {
+  runId: string
+  reporterId: string
+  note: string
+}
 
 export interface AppealEvidence {
   appeal: {
@@ -534,6 +550,7 @@ export interface AppealEvidence {
     issuedBy: string
     issuedByName: string | null
     expiresAt: string | null
+    durationMs?: number | null
     liftedAt: string | null
   } | null
   earlier: {
@@ -616,6 +633,12 @@ export type ActionBody =
       deviationReason?: string
     }
   | {
+      action: 'username_ban'
+      reason: string
+      targetPlayerId?: string
+      note?: string
+    }
+  | {
       action: 'chat_mute' | 'queue_ban' | 'account_ban'
       duration: Duration
       reason: string
@@ -629,6 +652,7 @@ export type ActionBody =
   | { action: 'note'; note: string }
 
 export type RefusalCode =
+  | 'withdrawn'
   | 'not_found'
   | 'unknown_action'
   | 'invalid_body'

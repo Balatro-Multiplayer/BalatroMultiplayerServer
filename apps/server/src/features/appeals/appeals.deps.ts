@@ -6,11 +6,12 @@ import {
 	findPunishmentRef,
 	getAppealById,
 	insertAppeal,
+	markAppealNotified,
 	liftWarning,
 	setBanEnd,
 	settleAppealRow,
 } from '../../infrastructure/gateways/appeal.gateway.js'
-import { liftBan } from '../../infrastructure/gateways/ban.gateway.js'
+import { liftBan, markBanEndNotified } from '../../infrastructure/gateways/ban.gateway.js'
 import {
 	enqueueServiceQueueItem,
 	getServiceQueueItemById,
@@ -18,7 +19,12 @@ import {
 	recordItemEvent,
 } from '../../infrastructure/gateways/service-queue.gateway.js'
 import { recordStaffAction } from '../../infrastructure/gateways/staff-log.gateway.js'
-import { banInNakama, liftBanInNakama, liftNetworkBanInNakama } from '../../infrastructure/nakama/moderation-sync.js'
+import {
+	banInNakama,
+	liftBanInNakama,
+	liftNetworkBanInNakama,
+	notifyAppealDecidedInNakama,
+} from '../../infrastructure/nakama/moderation-sync.js'
 import { type AppealDeps, type PunishmentRef, createAppealService } from './appeals.service.js'
 
 const deps: AppealDeps<DbTransaction> = {
@@ -47,14 +53,23 @@ const deps: AppealDeps<DbTransaction> = {
 	},
 	settleAppeal: (tx, id, decision) => settleAppealRow(tx, id, decision),
 	async liftPunishment(tx, punishment, liftedBy) {
-		const lifted =
-			punishment.kind === 'ban'
-				? !!(await liftBan(punishment.playerId, punishment.id, liftedBy, tx))
-				: await liftWarning(tx, punishment.id, liftedBy)
+		let lifted: boolean
+		if (punishment.kind === 'ban') {
+			lifted = !!(await liftBan(punishment.playerId, punishment.id, liftedBy, tx))
+			// The appeal's Notification covers it: no separate "ban ended".
+			if (lifted) await markBanEndNotified(punishment.id, tx)
+		} else {
+			lifted = await liftWarning(tx, punishment.id, liftedBy)
+		}
 		return lifted ? { ...punishment, liftedAt: new Date() } : null
 	},
 	async shortenBan(tx, punishment, expiresAt) {
-		return (await setBanEnd(tx, punishment.id, expiresAt)) ? { ...punishment, expiresAt } : null
+		const now = new Date()
+		if (!(await setBanEnd(tx, punishment.id, expiresAt, now))) return null
+		// Not started: the new length stays with no end.
+		return punishment.durationMs && !punishment.expiresAt
+			? { ...punishment, durationMs: Math.round((expiresAt.getTime() - now.getTime()) / 60_000) * 60_000 }
+			: { ...punishment, expiresAt }
 	},
 	recordEvent: (tx, event) => recordItemEvent(tx, event),
 	recordStaffAction: (tx, entry) => recordStaffAction(tx, entry),
@@ -65,6 +80,7 @@ const deps: AppealDeps<DbTransaction> = {
 			playerId: ban.playerId,
 			banType: ban.banType!,
 			expiresAt: ban.expiresAt,
+			durationMs: ban.durationMs ?? null,
 			issuedBy: ban.issuedBy,
 			issuedAt: new Date(),
 			reason: ban.reason,
@@ -72,6 +88,8 @@ const deps: AppealDeps<DbTransaction> = {
 			liftedBy: null,
 		}),
 	liftBanInNakama: (playerId, banId) => liftBanInNakama(playerId, banId),
+	markNotified: (id) => markAppealNotified(id),
+	notifyDecided: (decided) => notifyAppealDecidedInNakama(decided),
 	async liftNetworkBans(banIds) {
 		for (const banId of banIds) {
 			const result = await liftNetworkBanInNakama(banId)

@@ -1,6 +1,6 @@
 // The player's own punishment list, as GET /auth/punishments returns it.
 // No staff name is ever in it.
-export type PunishmentType = 'warning' | 'chat_ban' | 'queue_ban' | 'account_ban'
+export type PunishmentType = 'warning' | 'chat_ban' | 'queue_ban' | 'account_ban' | 'username_ban'
 
 export interface Punishment {
   id: string
@@ -8,6 +8,7 @@ export interface Punishment {
   startsAt: string
   endsAt: string | null
   permanent: boolean
+  startsOnLogin: boolean
   status: 'active' | 'ended' | 'lifted'
   reason: string
   // The latest appeal of this punishment, and whether another can be made now.
@@ -51,6 +52,7 @@ export const PUNISHMENT_LABEL: Record<PunishmentType, string> = {
   chat_ban: 'Chat ban',
   queue_ban: 'Queue ban',
   account_ban: 'Account ban',
+  username_ban: 'Username ban',
 }
 
 export const STATUS_LABEL: Record<Punishment['status'], string> = {
@@ -62,5 +64,6 @@ export const STATUS_LABEL: Record<Punishment['status'], string> = {
 export function endText(p: Punishment, format: (iso: string) => string): string {
   if (p.type === 'warning') return 'No end'
   if (p.permanent) return 'Permanent'
+  if (p.startsOnLogin) return 'Starts when you next log in'
   return p.endsAt ? format(p.endsAt) : 'Permanent'
 }

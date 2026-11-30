@@ -4,7 +4,6 @@ import { ApiError, apiFetch, apiFetchBlob } from '@/lib/api'
 import type {
   ActionBody,
   ActionResult,
-  AutomaticGroup,
   Claim,
   ItemDetail,
   ItemEvents,
@@ -18,7 +17,7 @@ import type {
 const BASE = '/webadmin/service-queue'
 
 export interface ListFilters {
-  lane: 'main' | null
+  lane: 'main' | 'automatic' | null
   itemType: ItemType | null
   status: StatusFilter
   sort: QueueSort
@@ -26,12 +25,13 @@ export interface ListFilters {
   claimedByMe: boolean
   olderThanHours: number
   page: number
+  // Leave out items other staff hold a claim on.
+  hideClaimed?: boolean
 }
 
 export const queueKeys = {
   all: ['service-queue'] as const,
   list: (filters: ListFilters) => ['service-queue', 'list', filters] as const,
-  automatic: ['service-queue', 'automatic'] as const,
   detail: (id: number) => ['service-queue', 'item', id] as const,
   events: (id: number) => ['service-queue', 'events', id] as const,
 }
@@ -49,26 +49,25 @@ export function listQueue(filters: ListFilters): Promise<QueueList> {
   if (filters.itemType) params.set('itemType', filters.itemType)
   if (filters.subject.trim()) params.set('subject', filters.subject.trim())
   if (filters.claimedByMe) params.set('claimedByMe', '1')
+  if (filters.hideClaimed) params.set('hideClaimed', '1')
   if (filters.olderThanHours > 0)
     params.set('olderThanHours', String(filters.olderThanHours))
   return apiFetch(`${BASE}?${params}`)
 }
-
-export const listAutomatic = (): Promise<{ groups: AutomaticGroup[] }> =>
-  apiFetch(`${BASE}/automatic`)
 
 export interface BulkDismissResult {
   dismissed: number
   failed: { itemId: number; code: string }[]
 }
 
-export const dismissAutomatic = (
-  playerId: string,
+// Dismisses the listed automatic items with one note.
+export const dismissShown = (
+  itemIds: number[],
   reason: string
 ): Promise<BulkDismissResult> =>
-  apiFetch(`${BASE}/automatic/${encodeURIComponent(playerId)}/dismiss`, {
+  apiFetch(`${BASE}/automatic/dismiss`, {
     method: 'POST',
-    body: JSON.stringify({ reason }),
+    body: JSON.stringify({ itemIds, reason }),
   })
 
 export const getItem = (id: number): Promise<ItemDetail> =>

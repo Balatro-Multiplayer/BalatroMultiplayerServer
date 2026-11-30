@@ -1,5 +1,6 @@
-import { type SQL, and, count, desc, eq, exists, gte, ilike, inArray, isNotNull, lt, or } from 'drizzle-orm'
+import { type SQL, and, count, desc, eq, exists, gte, ilike, inArray, isNotNull, lt, or, sql } from 'drizzle-orm'
 import { QueryBuilder, alias } from 'drizzle-orm/pg-core'
+import { RATING_CHANGES_KEY, type RatingChange } from '../../features/ratings/season-replay-changes.js'
 import { itemTypesVisibleTo } from '../../features/service-queue/permissions.js'
 import type { StaffAction, StaffActionEntry } from '../../shared/staff-log/actions.js'
 import type { DbExecutor } from '../db/executor.js'
@@ -26,7 +27,7 @@ export interface StaffLogFilters {
 	// A player id, or part of a name.
 	staff?: string
 	player?: string
-	action?: StaffAction
+	action?: StaffAction[]
 	from?: Date
 	// Exclusive upper bound.
 	to?: Date
@@ -50,6 +51,8 @@ export interface StaffLogRow {
 	targetPlayerId: string | null
 	targetName: string | null
 	itemId: number | null
+	// The type of the queue item it was taken on, while that item exists.
+	itemType: string | null
 	reason: string
 	detail: unknown
 	at: Date
@@ -97,7 +100,7 @@ export async function listStaffLog(
 				? eq(staffLog.targetPlayerId, filters.player)
 				: ilike(targetPlayer.steamName, `%${filters.player}%`),
 		)
-	if (filters.action) where.push(eq(staffLog.action, filters.action))
+	if (filters.action?.length) where.push(inArray(staffLog.action, filters.action))
 	if (filters.from) where.push(gte(staffLog.at, filters.from))
 	if (filters.to) where.push(lt(staffLog.at, filters.to))
 	const condition = and(...where)
@@ -113,13 +116,16 @@ export async function listStaffLog(
 				targetPlayerId: staffLog.targetPlayerId,
 				targetName: targetPlayer.steamName,
 				itemId: staffLog.itemId,
+				itemType: serviceQueueItems.itemType,
 				reason: staffLog.reason,
-				detail: staffLog.detail,
+				// A Season replay's per-player list is read per entry (ratingChangesOfEntry).
+				detail: sql<unknown>`${staffLog.detail} - ${RATING_CHANGES_KEY}::text`,
 				at: staffLog.at,
 			})
 			.from(staffLog)
 			.leftJoin(staffPlayer, eq(staffPlayer.id, staffLog.staffPlayerId))
 			.leftJoin(targetPlayer, eq(targetPlayer.id, staffLog.targetPlayerId))
+			.leftJoin(serviceQueueItems, eq(serviceQueueItems.id, staffLog.itemId))
 			.where(condition)
 
 	const [entries, [totals]] = await Promise.all([
@@ -137,3 +143,14 @@ export async function listStaffLog(
 	return { entries, total: Number(totals?.total ?? 0) }
 }
 
+
+// The per-player rating changes a Season replay apply logged; null when the
+// entry has none. Only an admin reads these: the entries carry no queue item.
+export async function ratingChangesOfEntry(id: number): Promise<RatingChange[] | null> {
+	const [row] = await db
+		.select({ changes: sql<RatingChange[] | null>`${staffLog.detail} -> ${RATING_CHANGES_KEY}::text` })
+		.from(staffLog)
+		.where(eq(staffLog.id, id))
+		.limit(1)
+	return row?.changes ?? null
+}

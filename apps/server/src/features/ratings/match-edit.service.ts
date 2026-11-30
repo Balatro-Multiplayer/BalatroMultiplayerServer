@@ -11,7 +11,8 @@ export interface EditedPlacement {
 }
 
 export type MatchEditRequest =
-	| { kind: 'result'; placements: EditedPlacement[] }
+	// `silent`: the caller tells the players itself, so Nakama sends none.
+	| { kind: 'result'; placements: EditedPlacement[]; silent?: boolean }
 	| { kind: 'void' }
 
 export interface MatchRow {
@@ -111,7 +112,13 @@ const placementsOf = (value: unknown): EditedPlacement[] | null =>
 // no ratings.
 export async function editMatch(
 	deps: MatchEditDeps,
-	game: { runId: string; matchmade: boolean },
+	game: {
+		runId: string
+		matchmade: boolean
+		decidesContest?: boolean
+		// The players whose Contests stand (API ids), told as contesters.
+		contesterIds?: string[]
+	},
 	request: MatchEditRequest,
 ): Promise<MatchEditOutcome> {
 	let match: MatchRow | null = null
@@ -145,6 +152,13 @@ export async function editMatch(
 	}
 
 	const body: Record<string, unknown> = { runId: game.runId }
+	if (game.decidesContest) {
+		body.decidesContest = true
+		if (game.contesterIds?.length) {
+			const ids = await deps.nakamaIdsOf(game.contesterIds)
+			body.contesters = game.contesterIds.flatMap((id) => ids.get(id) ?? [])
+		}
+	}
 	if (season !== null) body.season = season
 	if (request.kind === 'void') {
 		body.void = true
@@ -161,6 +175,7 @@ export async function editMatch(
 			playerId: ids.get(p.playerId) as string,
 			place: p.place,
 		}))
+		if (request.silent) body.silent = true
 	}
 
 	const edited = await deps.editRun(body)
