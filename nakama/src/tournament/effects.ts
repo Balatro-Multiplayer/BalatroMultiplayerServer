@@ -110,7 +110,8 @@ function createLobby(nk: nkruntime.Nakama, logger: nkruntime.Logger, t: Tourname
 			return null
 		}
 		const draft = draftOrderFor(need.settings, claimed.bracket ? claimed.bracket.seeds : [], need.players)
-		const ref: TournamentLobbyRef = draft ? { tournamentId: t.id, matchId: need.matchId, draft } : { tournamentId: t.id, matchId: need.matchId }
+		const round = { gameMode: need.settings.gameMode, ruleset: need.settings.ruleset, deck: need.settings.deck ?? null }
+		const ref: TournamentLobbyRef = draft ? { tournamentId: t.id, matchId: need.matchId, draft, round } : { tournamentId: t.id, matchId: need.matchId, round }
 		let matchId: string
 		try {
 			matchId = nk.matchCreate(LOBBY_MATCH, {

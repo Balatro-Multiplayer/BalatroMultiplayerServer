@@ -23,6 +23,7 @@ import { BROADCAST_TARGET, SERVER_TARGET, ServerOp } from '../lobby/protocol'
 import type { Lobby, Step } from '../lobby/state'
 import type { ActionContext, AuthoritativeAction, Reduction } from './registry'
 import { draftFirstIndex } from '../tournament/lobby_draft'
+import { draftRefusal } from '../tournament/lobby_rules'
 
 export const STEP_ID_PATTERN = /^[a-z0-9_]{1,32}$/
 export const MAX_CANDIDATES = 64
@@ -304,6 +305,11 @@ const startDraft: AuthoritativeAction = {
 		if (refusal) return { reject: refusal }
 		const candidates = parseCandidates(p.candidates)
 		if (!candidates) return { reject: 'bad_params' }
+		// A tournament lobby drafts from its round's pool (tournament/lobby_rules.ts).
+		if (lobby.tournament) {
+			const refusal = draftRefusal(lobby.tournament.round, candidates)
+			if (refusal) return { reject: refusal }
+		}
 		const poolSize = p.poolSize === undefined ? candidates.length : p.poolSize
 		if (!isWhole(poolSize, 1, candidates.length))
 			return { reject: 'bad_params' }

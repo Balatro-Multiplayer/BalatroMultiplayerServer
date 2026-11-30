@@ -167,7 +167,12 @@ export interface TournamentLobbyRef {
 	// Who bans first in its Draft (lobby_draft.ts): a player, or the last
 	// game's loser (the lobby fills `first` in after each game).
 	draft?: { first?: string; loserFirst?: boolean }
+	// The round's settings the host's game must keep to (lobby_rules.ts).
+	// Absent in lobbies made before the check existed.
+	round?: LobbyRound
 }
+
+export type LobbyRound = Pick<RoundSettings, 'gameMode' | 'ruleset'> & { deck: RoundSettings['deck'] | null }
 
 // The privilege (Profile.privileges, set by the web admin or admin_profile_set)
 // that lets a player create official tournaments.

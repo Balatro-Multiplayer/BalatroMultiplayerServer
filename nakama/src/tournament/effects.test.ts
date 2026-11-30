@@ -144,7 +144,8 @@ describe('a match from ready-up to result', () => {
 		expect(String(params.allowedIds).split(',').sort()).toEqual([P(1), P(2)].sort())
 		const meta = JSON.parse(String(params.metadata)).tournament
 		expect(meta).toMatchObject({ id, matchId: 'W1-1', game: 1, bestOf: 1, gameMode: 'pvp_nemesis', ruleset: 'ruleset_mp_balanced' })
-		expect(refOf(lobbies[0])).toEqual({ tournamentId: id, matchId: 'W1-1' })
+		// The round goes with it: the lobby holds the host to it (lobby_rules.ts).
+		expect(refOf(lobbies[0])).toEqual({ tournamentId: id, matchId: 'W1-1', round: { gameMode: 'pvp_nemesis', ruleset: 'ruleset_mp_balanced', deck: null } })
 
 		const code = params.code
 		// The ready-up's own answer already shows the lobby to join.

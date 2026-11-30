@@ -8,7 +8,7 @@
 //   random                the lobby rolls, as for any lobby
 // Pure.
 import type { Placement } from '../lobby/protocol'
-import type { RoundSettings, TournamentLobbyRef } from './model'
+import type { LobbyRound, RoundSettings, TournamentLobbyRef } from './model'
 
 export type LobbyDraftOrder = NonNullable<TournamentLobbyRef['draft']>
 
@@ -42,9 +42,19 @@ export function afterTournamentGame(ref: TournamentLobbyRef, placements: Placeme
 // ban order; undefined when it isn't one.
 export function parseLobbyRef(value: unknown): TournamentLobbyRef | undefined {
 	if (!value || typeof value !== 'object') return undefined
-	const { tournamentId, matchId, draft } = value as { [key: string]: unknown }
+	const { tournamentId, matchId, draft, round } = value as { [key: string]: unknown }
 	if (typeof tournamentId !== 'string' || typeof matchId !== 'string') return undefined
 	const ref: TournamentLobbyRef = { tournamentId, matchId }
+	// The round's settings, as the tournament module wrote them (model.ts
+	// checked them when the organiser set them).
+	if (round && typeof round === 'object') {
+		const r = round as { [key: string]: unknown }
+		const deck = r.deck as LobbyRound['deck']
+		const deckOk = deck === null || (typeof deck === 'object' && (deck.kind === 'locked' || deck.kind === 'draft'))
+		if (typeof r.gameMode === 'string' && typeof r.ruleset === 'string' && deckOk) {
+			ref.round = { gameMode: r.gameMode, ruleset: r.ruleset, deck }
+		}
+	}
 	if (draft && typeof draft === 'object') {
 		const d = draft as { [key: string]: unknown }
 		const order: LobbyDraftOrder = {}

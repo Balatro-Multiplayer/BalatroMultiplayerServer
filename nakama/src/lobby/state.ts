@@ -7,6 +7,7 @@ import { logHeldOf } from './log_check'
 import type { TeamPlan } from '../matchmaking/group/teams'
 import type { RequiredStanding } from '../standing/standing'
 import type { TournamentLobbyRef } from '../tournament/model'
+import { metadataRefusal } from '../tournament/lobby_rules'
 import { type LobbyKind, lobbyKindOf } from '../review/ranked'
 import { replayTailOf } from './active'
 import { withPresence } from './presence'
@@ -731,6 +732,11 @@ export function setMetadata(lobby: Lobby, byId: string, patch: unknown): Step {
 		return { lobby, out: [rejectOp(byId, 'Only the host can set metadata')] }
 	if (!isPlainObject(patch))
 		return { lobby, out: [rejectOp(byId, 'Metadata must be an object')] }
+	// A tournament lobby keeps to its round (tournament/lobby_rules.ts).
+	if (lobby.tournament) {
+		const refusal = metadataRefusal(lobby.tournament.round, patch)
+		if (refusal) return { lobby, out: [rejectOp(byId, refusal)] }
+	}
 
 	const metadata = { ...lobby.metadata, ...patch }
 	const next = { ...lobby, metadata }
