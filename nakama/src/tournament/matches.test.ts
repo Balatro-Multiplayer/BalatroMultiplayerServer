@@ -20,7 +20,7 @@ import {
 	setResult,
 	startNextRound,
 } from './matches'
-import { lobbiesToClose } from './lobby_state'
+import { lobbiesLeftToPlayers, lobbiesToClose } from './lobby_state'
 import type { Input, Tournament, TournamentLobbyRef } from './model'
 
 const MIN = 60 * 1000
@@ -128,17 +128,21 @@ describe('lobbies', () => {
 		expect(claimLobby(claimed, need, 'BBBBB', NOW).ok).toBe(false)
 	})
 
-	it('records the lobby\'s result, then marks the lobby to close', () => {
+	it('records the lobby\'s result, then leaves the lobby to its players', () => {
 		const { t, ref } = inLobby(running(2), 'W1-1', 'p1', 'p2')
 		expect(lobbiesToClose(t)).toEqual([])
+		expect(lobbiesLeftToPlayers(t)).toEqual([])
 		const done = value(gameEnded(t, ref, run('agreed', [['p1', 2], ['p2', 1]]), NOW + 10 * MIN))
 		expect(done.status).toBe('finished')
 		expect(done.lobbies?.['W1-1']).toMatchObject({ status: 'open', runId: 'run1' })
 		expect(done.events.map((e) => e.kind)).toContain('game_recorded')
-		expect(lobbiesToClose(done)).toEqual([{ matchId: 'W1-1', code: 'LOBBY' }])
+		// Decided: not closed under a player still on the end screen.
+		expect(lobbiesToClose(done)).toEqual([])
+		expect(lobbiesLeftToPlayers(done)).toEqual([{ matchId: 'W1-1', code: 'LOBBY' }])
+		// Marked closed once the players have left it.
 		const closed = value(lobbyClosed(done, 'W1-1', 'LOBBY', NOW + 11 * MIN))
 		expect(closed.lobbies?.['W1-1'].status).toBe('closed')
-		expect(lobbiesToClose(closed)).toEqual([])
+		expect(lobbiesLeftToPlayers(closed)).toEqual([])
 		expect(lobbyClosed(closed, 'W1-1', 'LOBBY', NOW)).toBe(null)
 	})
 
@@ -148,6 +152,7 @@ describe('lobbies', () => {
 		expect(t.clock?.matches['W1-1']).toMatchObject({ phase: 'ready_up', deadline: NOW + 8 * MIN })
 		// Between games the match isn't decided: the lobby stays.
 		expect(lobbiesToClose(t)).toEqual([])
+		expect(lobbiesLeftToPlayers(t)).toEqual([])
 		t = bothReady(t, 'W1-1', 'p1', 'p2', NOW + 6 * MIN)
 		const need = lobbiesNeeded(t)[0]
 		expect(need).toMatchObject({ matchId: 'W1-1', game: 2, handoff: 2 })
@@ -169,7 +174,7 @@ describe('lobbies', () => {
 		expect(setResult(disputed, 'p1', { matchId: 'W1-1', scope: 'game', winner: 'p1' }, NOW).ok).toBe(false)
 		const settled = value(setResult(disputed, 'org', { matchId: 'W1-1', scope: 'game', winner: 'p2' }, NOW))
 		expect(settled.status).toBe('finished')
-		expect(lobbiesToClose(settled)).toEqual([{ matchId: 'W1-1', code: 'LOBBY' }])
+		expect(lobbiesLeftToPlayers(settled)).toEqual([{ matchId: 'W1-1', code: 'LOBBY' }])
 	})
 
 	it('replays an abandoned game in the same lobby; a lost lobby is replaced', () => {
@@ -200,9 +205,18 @@ describe('lobbies', () => {
 		expect(outcomeFromRun(run('abandoned', []), pair)).toBe('none')
 	})
 
-	it('closes every open lobby when the tournament ends', () => {
+	it('closes every open lobby at once when the tournament is cancelled', () => {
 		const { t } = inLobby(running(4), 'W1-1', 'p1', 'p4')
-		expect(lobbiesToClose({ ...t, status: 'cancelled' })).toEqual([{ matchId: 'W1-1', code: 'LOBBY' }])
+		const cancelled: Tournament = { ...t, status: 'cancelled' }
+		expect(lobbiesToClose(cancelled)).toEqual([{ matchId: 'W1-1', code: 'LOBBY' }])
+		expect(lobbiesLeftToPlayers(cancelled)).toEqual([])
+	})
+
+	it('closes a lobby at once when a correction resets its pairing', () => {
+		const { t } = inLobby(running(4), 'W1-1', 'p1', 'p4')
+		const reset: Tournament = { ...t, clock: { ...(t.clock as NonNullable<Tournament['clock']>), matches: {} } }
+		expect(lobbiesToClose(reset)).toEqual([{ matchId: 'W1-1', code: 'LOBBY' }])
+		expect(lobbiesLeftToPlayers(reset)).toEqual([])
 	})
 })
 

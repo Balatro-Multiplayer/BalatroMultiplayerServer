@@ -228,8 +228,9 @@ export function lobbyLost(t: Tournament, matchId: string, handoff: number, now: 
 	return ok(settleTimetable(touch(next, now), now))
 }
 
-// The server closed the match's lobby (effects.ts) once the match was
-// decided: the players are back in the tournament.
+// The match's lobby is closed: the server closed it (a correction, a
+// cancelled tournament), or the players left the decided match's lobby
+// (effects.ts). The players are back in the tournament.
 export function lobbyClosed(t: Tournament, matchId: string, code: string, now: number): Change | null {
 	const lobby = t.lobbies ? t.lobbies[matchId] : undefined
 	if (!lobby || lobby.code !== code || lobby.status === 'closed') return null

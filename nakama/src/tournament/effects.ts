@@ -12,7 +12,7 @@ import { requiredStandingFor } from '../standing/standing'
 import { resolveBracket } from './engine/resolve'
 import { type Change, stillIn } from './lifecycle'
 import { type LobbyNeed, claimLobby, gameEnded, lobbiesNeeded, lobbyClosed, lobbyLost, lobbyOpened, lobbyReused, minutesLeft } from './matches'
-import { lobbiesToClose } from './lobby_state'
+import { lobbiesLeftToPlayers, lobbiesToClose } from './lobby_state'
 import { draftOrderFor } from './lobby_draft'
 import {
 	TOURNAMENT_MOD_ID,
@@ -167,14 +167,18 @@ export function checkLobbies(nk: nkruntime.Nakama, logger: nkruntime.Logger, t: 
 	return latest
 }
 
-// Closes the lobbies of decided matches (and of a tournament that is over),
-// which sends the players back to the tournament. Never called from inside
-// a lobby's own handler (a lobby can't be signalled from its own loop): the
-// tournament clock and the RPCs call it, and wakeAt makes the clock come
-// round within seconds.
+// Closes the lobbies the server has to close (lobby_state.ts), which sends
+// the players back to the tournament, and marks a decided match's lobby
+// closed once its players have left it. Never called from inside a lobby's
+// own handler (a lobby can't be signalled from its own loop): the tournament
+// clock and the RPCs call it, and wakeAt makes the clock come round.
 function closeFinishedLobbies(nk: nkruntime.Nakama, logger: nkruntime.Logger, t: Tournament, real: number): Tournament {
 	let latest = t
-	for (const { matchId, code } of lobbiesToClose(t)) {
+	for (const { matchId, code } of lobbiesLeftToPlayers(t)) {
+		if (lookupCode(nk, code)) continue
+		latest = commit(nk, logger, t.id, (cur) => lobbyClosed(cur, matchId, code, nowFor(cur, real)))
+	}
+	for (const { matchId, code } of lobbiesToClose(latest)) {
 		try {
 			const live = lookupCode(nk, code)
 			if (live) nk.matchSignal(live.matchId, JSON.stringify({ type: 'admin_close' }))

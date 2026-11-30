@@ -10820,16 +10820,26 @@ function finalPlacements(bracket, dropped = []) {
 }
 
 // src/tournament/lobby_state.ts
-function lobbiesToClose(t) {
+function openLobbies(t) {
   const out = [];
   if (!t.lobbies) return out;
   for (const matchId of Object.keys(t.lobbies)) {
     const lobby = t.lobbies[matchId];
     if (lobby.status !== "open" && lobby.status !== "disputed") continue;
     const clock = t.clock ? t.clock.matches[matchId] : void 0;
-    if (t.status !== "running" || !clock || clock.phase === "closed") out.push({ matchId, code: lobby.code });
+    if (t.status === "finished" || t.status === "running" && clock && clock.phase === "closed") {
+      out.push({ matchId, code: lobby.code, decided: true });
+    } else if (t.status !== "running" || !clock) {
+      out.push({ matchId, code: lobby.code, decided: false });
+    }
   }
   return out;
+}
+function lobbiesToClose(t) {
+  return openLobbies(t).filter((l) => !l.decided).map((l) => ({ matchId: l.matchId, code: l.code }));
+}
+function lobbiesLeftToPlayers(t) {
+  return openLobbies(t).filter((l) => l.decided).map((l) => ({ matchId: l.matchId, code: l.code }));
 }
 
 // src/tournament/engine/schedule.ts
@@ -12957,7 +12967,11 @@ function checkLobbies(nk, logger, t, real) {
 }
 function closeFinishedLobbies(nk, logger, t, real) {
   let latest = t;
-  for (const { matchId, code } of lobbiesToClose(t)) {
+  for (const { matchId, code } of lobbiesLeftToPlayers(t)) {
+    if (lookupCode(nk, code)) continue;
+    latest = commit(nk, logger, t.id, (cur) => lobbyClosed(cur, matchId, code, nowFor(cur, real)));
+  }
+  for (const { matchId, code } of lobbiesToClose(latest)) {
     try {
       const live = lookupCode(nk, code);
       if (live) nk.matchSignal(live.matchId, JSON.stringify({ type: "admin_close" }));

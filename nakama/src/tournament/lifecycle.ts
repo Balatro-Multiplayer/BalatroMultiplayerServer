@@ -527,7 +527,7 @@ function advanceRunning(t: Tournament, now: number): Tournament {
 // When the clock next needs to look at this tournament (null: only a player
 // or organiser action can change anything).
 export function wakeAt(t: Tournament): number | null {
-	// A lobby to close (match decided, tournament over): due now.
+	// A lobby to close (a correction, a cancelled tournament): due now.
 	if (lobbiesToClose(t).length > 0) return t.updatedAt
 	if (t.status === 'registration') {
 		const checkInAt = t.checkInMinutes === null ? null : t.startsAt - t.checkInMinutes * MINUTE_MS

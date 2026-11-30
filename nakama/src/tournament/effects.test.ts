@@ -159,25 +159,28 @@ describe('a match from ready-up to result', () => {
 		expect(lobbies).toHaveLength(1)
 	})
 
-	it('records the lobby\'s result, finishes the tournament and closes the lobby', () => {
+	it('records the lobby\'s result, finishes the tournament and leaves the lobby to its players', () => {
 		const id = startedWith([P(1), P(2)])
 		call(rpcTournamentReady, P(1), { id })
 		call(rpcTournamentReady, P(2), { id })
 		tournamentGameEnded(NK(), fakeLogger, refOf(lobbies[0]), run(lobbies[0], [[P(1), 1], [P(2), 2]]))
-		// Not from inside the lobby's own handler: the next clock sweep or RPC closes it.
+		const first = call(rpcTournamentGet, P(1), { id }).tournament
+		expect(first.summary.status).toBe('finished')
+		expect(first.placements[0].id).toBe(P(1))
+		// Never closed under a player still on the end screen, however long.
+		vi.setSystemTime(T0 + 60 * MIN)
+		call(rpcTournamentGet, P(1), { id })
 		expect(signals).toEqual([])
+		// The last player out closes it, like any lobby; the tournament then
+		// marks it closed.
+		alive.delete(lobbies[0].id)
 		const t = call(rpcTournamentGet, P(1), { id }).tournament
-		expect(t.summary.status).toBe('finished')
-		expect(t.placements[0].id).toBe(P(1))
-		expect(signals).toEqual([{ id: lobbies[0].id, data: JSON.stringify({ type: 'admin_close' }) }])
+		expect(signals).toEqual([])
 		expect(t.bracket[0].lobby).toBe(null)
 		expect(sent(NotifyCode.TOURNAMENT_UPDATED, P(2)).map((n) => n.content.kind)).toEqual(expect.arrayContaining(['game_recorded', 'tournament_finished', 'lobby_closed']))
-		// Closed once.
-		call(rpcTournamentGet, P(1), { id })
-		expect(signals).toHaveLength(1)
 	})
 
-	it('plays a whole Bo3 in the one lobby, then closes it', () => {
+	it('plays a whole Bo3 in the one lobby', () => {
 		const id = startedWith([P(1), P(2)], 3)
 		call(rpcTournamentReady, P(1), { id })
 		call(rpcTournamentReady, P(2), { id })
@@ -195,7 +198,8 @@ describe('a match from ready-up to result', () => {
 		tournamentGameEnded(NK(), fakeLogger, refOf(lobbies[0]), run(lobbies[0], [[P(1), 2], [P(2), 1]]))
 		const t = call(rpcTournamentGet, P(1), { id }).tournament
 		expect(t.summary.status).toBe('finished')
-		expect(signals).toHaveLength(1)
+		// Decided: left to the players, not closed by the server.
+		expect(signals).toEqual([])
 	})
 
 	it('sends a game whose lobby vanished back to ready-up after a minute', () => {
