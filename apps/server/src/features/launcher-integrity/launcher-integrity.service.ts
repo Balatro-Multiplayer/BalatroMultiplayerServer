@@ -14,6 +14,7 @@ import type {
 import {
 	CHALLENGE_TIMEOUT_MS,
 	LOGIN_CHALLENGE_TIMEOUT_MS,
+	MAX_CONSECUTIVE_TIMEOUTS,
 	MAX_OFFLINE_MS,
 	OFFLINE_RETRY_MS,
 	PERIODIC_MAX_MS,
@@ -50,6 +51,9 @@ interface LauncherIntegrityServiceDeps {
 
 const FAILED_MESSAGE =
 	"Anti-cheat check failed. You'll need to pass it to queue for Ranked."
+
+const TIMEOUT_MESSAGE =
+	"We couldn't verify your BET launcher in time, so you were removed from the Ranked queue. Make sure BET is still running, then queue again."
 
 export type LauncherIntegrityService = ReturnType<
 	typeof createLauncherIntegrityService
@@ -321,17 +325,18 @@ export function createLauncherIntegrityService(
 
 		session.launcherVerified = false
 		session.launcherRefused = true
+		const message = reason === 'timeout' ? TIMEOUT_MESSAGE : FAILED_MESSAGE
 
 		await sendChallenge(playerId, {
 			type: 'failed',
 			reason,
-			message: FAILED_MESSAGE,
+			message: message,
 		}).catch(() => {})
 		await reportVerdict(playerId, {
 			verified: false,
 			permanent: false,
 			reason,
-			message: FAILED_MESSAGE,
+			message: message,
 		})
 	}
 
@@ -367,8 +372,26 @@ export function createLauncherIntegrityService(
 			return
 		}
 
+		// One missed answer is not final: a lost answer or a stalled client
+		// request is far likelier than a launcher that is gone. Issue a fresh
+		// challenge (new nonce) and only fail on the second miss in a row. A
+		// verified player stays verified meanwhile.
+		const strikes = (session.consecutiveTimeouts ?? 0) + 1
+		session.consecutiveTimeouts = strikes
+		if (strikes < MAX_CONSECUTIVE_TIMEOUTS) {
+			console.warn(
+				`[launcher-integrity] ${kind} challenge timed out for player ${playerId} (${strikes}/${MAX_CONSECUTIVE_TIMEOUTS}), re-issuing`,
+			)
+			await issueChallenge(playerId, kind)
+			return
+		}
+
+		session.consecutiveTimeouts = 0
 		const wasVerifiedBefore = session.launcherVerified
 		await failIntegrity(playerId, kind, wasVerifiedBefore, 'timeout')
+		// The player may be waiting in a Ranked queue that the failed verdict
+		// alone would not remove: cancel it so the client leaves and says why.
+		rankedReadinessFailureHandler?.(playerId, 'verification_timeout')
 	}
 
 	// The player's answer, relayed by /internal/nakama/integrity/answer.
@@ -388,6 +411,7 @@ export function createLauncherIntegrityService(
 
 		clearTimeout(active.timeoutTimer)
 		session.activeChallenge = undefined
+		session.consecutiveTimeouts = 0
 
 		if (active.kind === 'ranked_readiness') {
 			await handleRankedReadinessResponse(playerId, active, payload)
