@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import {
   hiddenPlayerIds,
+  isViewAsPlayer,
   matchLink,
   ownSide,
   shareControl,
   withOwnSideShared,
+  withViewAsPlayer,
 } from './match-view'
 import type { PlayerLogRow, RunReplayResponse } from './types'
 
@@ -149,6 +151,29 @@ describe('matchLink', () => {
   test('is the full match page URL', () => {
     expect(matchLink('https://balatromp.com', 'run-1')).toBe(
       'https://balatromp.com/matches/run-1'
+    )
+  })
+})
+
+describe('view as player', () => {
+  test('only ?view=player selects the player view', () => {
+    expect(isViewAsPlayer('player')).toBe(true)
+    expect(isViewAsPlayer('staff')).toBe(false)
+    expect(isViewAsPlayer(null)).toBe(false)
+  })
+
+  test('withViewAsPlayer sets and clears the param, keeping the rest', () => {
+    expect(withViewAsPlayer('/matches/r1', '', true)).toBe(
+      '/matches/r1?view=player'
+    )
+    expect(withViewAsPlayer('/matches/r1', 'item=3', true)).toBe(
+      '/matches/r1?item=3&view=player'
+    )
+    expect(withViewAsPlayer('/matches/r1', 'item=3&view=player', false)).toBe(
+      '/matches/r1?item=3'
+    )
+    expect(withViewAsPlayer('/matches/r1', 'view=player', false)).toBe(
+      '/matches/r1'
     )
   })
 })

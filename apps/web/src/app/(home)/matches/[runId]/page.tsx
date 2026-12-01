@@ -7,16 +7,19 @@ import { useMemo } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { ApiError, apiFetch } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import { isModerator as isStaffPlayer } from '@/lib/auth/privilege-checks'
 import { ContestButton } from '../components/contest-button'
 import { GameLogView } from '../components/game-log/game-log-view'
 import { PlayerLabel } from '../components/player-label'
 import { ShareButtons } from '../components/share-buttons'
 import { StaffMatchView } from '../components/staff-match-view'
 import { RunStatusBadge } from '../components/status-badge'
+import { ViewAsPlayerToggle } from '../components/view-as-player-toggle'
 import { decodePlayerLogs } from '../lib/decode-player-logs'
 import { buildGameLog } from '../lib/game-log/build-game-log'
 import {
   hiddenPlayerIds,
+  isViewAsPlayer,
   matchLink,
   shareControl,
   withOwnSideShared,
@@ -37,13 +40,18 @@ export default function MatchPage() {
   const { pending, player } = useAuth()
   const runId = useParams().runId as string
   const queryClient = useQueryClient()
-  const fromItem = Number.parseInt(useSearchParams().get('item') ?? '', 10)
-  const queryKey = ['match-replay', runId, player?.id ?? null]
+  const searchParams = useSearchParams()
+  const fromItem = Number.parseInt(searchParams.get('item') ?? '', 10)
+  // Only moderators and admins get the toggle; anyone else asking for it gets
+  // the normal view, which the server also decides.
+  const isStaff = isStaffPlayer(player)
+  const asPlayer = isStaff && isViewAsPlayer(searchParams.get('view'))
+  const queryKey = ['match-replay', runId, player?.id ?? null, asPlayer]
 
   // No login needed: the API decides what this viewer may see.
   const { data, error, isLoading } = useQuery<RunReplayResponse>({
     queryKey,
-    queryFn: () => apiFetch(`/runs/${runId}/replay`),
+    queryFn: () => apiFetch(`/runs/${runId}/replay${asPlayer ? '?asPlayer=1' : ''}`),
     enabled: !pending,
     retry: false,
   })
@@ -105,6 +113,8 @@ export default function MatchPage() {
       </Card>
     ) : null
 
+  const viewToggle = isStaff ? <ViewAsPlayerToggle active={asPlayer} /> : null
+
   if (isModerator) {
     return (
       <StaffMatchView
@@ -116,14 +126,17 @@ export default function MatchPage() {
         failureNotes={failureNotes}
         fromItem={Number.isInteger(fromItem) ? fromItem : null}
         shareSlot={
-          share && (
-            <ShareButtons
-              link={() => matchLink(window.location.origin, runId)}
-              shared={share.shared}
-              busy={shareMutation.isPending}
-              onToggle={() => shareMutation.mutate(!share.shared)}
-            />
-          )
+          <>
+            {viewToggle}
+            {share && (
+              <ShareButtons
+                link={() => matchLink(window.location.origin, runId)}
+                shared={share.shared}
+                busy={shareMutation.isPending}
+                onToggle={() => shareMutation.mutate(!share.shared)}
+              />
+            )}
+          </>
         }
       />
     )
@@ -136,6 +149,7 @@ export default function MatchPage() {
         <div className='flex flex-wrap items-center gap-3'>
           <h1 className='font-bold text-2xl tracking-tight'>Match Log</h1>
           <RunStatusBadge status={data.run.status} />
+          {viewToggle}
           {share && (
             <ShareButtons
               link={() => matchLink(window.location.origin, runId)}
