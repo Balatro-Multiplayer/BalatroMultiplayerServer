@@ -33,6 +33,7 @@ const MODERATION: Entry[] = [
   },
   { href: '/admin/players', label: 'Players' },
   { href: '/admin/lobbies', label: 'Lobbies' },
+  { href: '/admin/tournaments', label: 'Tournaments' },
   { href: '/admin/staff-log', label: 'Staff Log' },
   { href: '/admin/archives', label: 'Discord Archives' },
 ]

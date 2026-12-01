@@ -6,6 +6,8 @@
 import { logHeldOf } from './log_check'
 import type { TeamPlan } from '../matchmaking/group/teams'
 import type { RequiredStanding } from '../standing/standing'
+import type { TournamentLobbyRef } from '../tournament/model'
+import { metadataRefusal } from '../tournament/lobby_rules'
 import { type LobbyKind, lobbyKindOf } from '../review/ranked'
 import { replayTailOf } from './active'
 import { withPresence } from './presence'
@@ -124,6 +126,9 @@ export interface Lobby {
 	// The seat is gone, but the player must not be seated again as a fresh
 	// joiner (joinRejection), so the record stays after the game ends.
 	forfeitedSeats?: { [userId: string]: string }
+	// A lobby the tournament module made for one game of a match
+	// (tournament/effects.ts): its stored run is that game's result.
+	tournament?: TournamentLobbyRef
 }
 
 export type Outbound =
@@ -162,6 +167,9 @@ export function newLobby(params: {
 	groups?: MatchedGroup[]
 	teamPlan?: TeamPlan | null
 	requiredStanding?: RequiredStanding
+	tournament?: TournamentLobbyRef
+	// The lobby's first metadata (a tournament lobby's round settings).
+	metadata?: { [key: string]: unknown }
 	now: number
 	graceMs: number
 	catchUpLimitMs?: number | null
@@ -176,7 +184,7 @@ export function newLobby(params: {
 		rankedMode: params.rankedMode,
 		allowedIds: params.allowedIds,
 		gameMode: params.gameMode,
-		metadata: {},
+		metadata: params.metadata ? { ...params.metadata } : {},
 		players: [],
 		kickedIds: [],
 		createdAt: params.now,
@@ -189,6 +197,7 @@ export function newLobby(params: {
 		groups: params.groups,
 		teamPlan: params.teamPlan,
 		requiredStanding: params.requiredStanding,
+		tournament: params.tournament,
 	}
 }
 
@@ -219,6 +228,8 @@ export function lobbyType(lobby: Lobby): 'public' | 'private' {
 // Public lobbies can always be watched; a private one when its host has set
 // metadata.spectatable (as the API's /lobbies/spectatable decides).
 export function isSpectatable(lobby: Lobby): boolean {
+	// Tournament games are not open to spectators (not yet a feature).
+	if (lobby.tournament) return false
 	return lobbyType(lobby) === 'public' || lobby.metadata.spectatable === true
 }
 
@@ -721,6 +732,11 @@ export function setMetadata(lobby: Lobby, byId: string, patch: unknown): Step {
 		return { lobby, out: [rejectOp(byId, 'Only the host can set metadata')] }
 	if (!isPlainObject(patch))
 		return { lobby, out: [rejectOp(byId, 'Metadata must be an object')] }
+	// A tournament lobby keeps to its round (tournament/lobby_rules.ts).
+	if (lobby.tournament) {
+		const refusal = metadataRefusal(lobby.tournament.round, patch)
+		if (refusal) return { lobby, out: [rejectOp(byId, refusal)] }
+	}
 
 	const metadata = { ...lobby.metadata, ...patch }
 	const next = { ...lobby, metadata }
