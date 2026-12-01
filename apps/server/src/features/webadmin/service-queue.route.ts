@@ -90,7 +90,8 @@ router.get('/service-queue', async (req, res, next) => {
 		const status = STATUS_FILTERS.find((s) => s === req.query.status) ?? 'all'
 		const lane: QueueLane | undefined =
 			req.query.lane === 'main' || req.query.lane === 'automatic' ? req.query.lane : undefined
-		const sort: QueueSort = req.query.sort === 'age' ? 'age' : 'priority'
+		const sort: QueueSort =
+			req.query.sort === 'age' || req.query.sort === 'oldest' ? req.query.sort : 'priority'
 		const subject =
 			typeof req.query.subject === 'string' && req.query.subject.trim() ? req.query.subject.trim() : undefined
 		const olderThanHours = queryInt(req.query.olderThanHours, 0, 0, 24 * 365)
