@@ -56,6 +56,26 @@ export const STAFF_ACTION_LABELS: Record<string, string> = {
   ranked_cocktail_edit: 'Edit ranked cocktail',
 }
 
+// The role a role_grant / role_remove entry is about (its detail's `role`).
+export function roleOfDetail(detail: unknown): string | null {
+  if (typeof detail !== 'object' || detail === null) return null
+  const role = (detail as { role?: unknown }).role
+  return typeof role === 'string' && role ? role : null
+}
+
+// An action's text, with the role named for a role grant or removal:
+// "Give role: staff".
+export function actionTextOf(
+  action: string,
+  detail: unknown,
+  labels: Record<string, string> = STAFF_ACTION_LABELS
+): string {
+  const label = labels[action] ?? action.replaceAll('_', ' ')
+  if (action !== 'role_grant' && action !== 'role_remove') return label
+  const role = roleOfDetail(detail)
+  return role ? `${label}: ${role}` : label
+}
+
 export type Tone = 'red' | 'amber' | 'green' | 'blue' | 'plain'
 
 // The badge colour of an action: punishments red, warnings amber, lifts and

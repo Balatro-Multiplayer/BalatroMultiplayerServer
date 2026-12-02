@@ -47,10 +47,6 @@ function reasonOf(value: unknown): string {
 
 const BAN_LOGGED_AS = { chat: 'chat_ban', queue: 'queue_ban', account: 'account_ban', username: 'username_ban' } as const satisfies Record<string, StaffAction>
 
-// The privileges whose grant and removal go in the staff log: the staff roles,
-// and 'instaqueue' (edits the instant queue ranges).
-const STAFF_ROLES = ['moderator', 'admin', 'instaqueue'] as const
-
 const router = Router()
 
 router.get('/players', async (req, res, next) => {
@@ -154,12 +150,12 @@ router.patch('/players/:id/privileges', async (req, res, next) => {
 
 		if (!updated) throw new AppError('Player not found', 404)
 		await editNakamaProfile(updated.id, { privileges })
-		const held = (list: readonly string[]) => STAFF_ROLES.filter((role) => list.includes(role))
-		const hadRoles = held(before?.privileges ?? [])
-		const hasRoles = held(privileges)
+		// Every privilege that was granted or removed goes in the log, with its name.
+		const hadRoles = new Set(before?.privileges ?? [])
+		const hasRoles = new Set(privileges)
 		const changes: { action: StaffAction; role: string }[] = [
-			...hasRoles.filter((r) => !hadRoles.includes(r)).map((role) => ({ action: 'role_grant' as const, role })),
-			...hadRoles.filter((r) => !hasRoles.includes(r)).map((role) => ({ action: 'role_remove' as const, role })),
+			...[...hasRoles].filter((r) => !hadRoles.has(r)).map((role) => ({ action: 'role_grant' as const, role })),
+			...[...hadRoles].filter((r) => !hasRoles.has(r)).map((role) => ({ action: 'role_remove' as const, role })),
 		]
 		for (const change of changes)
 			await recordStaffAction(db, {
