@@ -243,6 +243,12 @@ export const PLAYER_ID_COLUMNS: readonly PlayerIdColumn[] = [
 		data: 'own',
 	},
 	{ table: 'leaderboard_cache', column: 'player_id', kind: 'id', data: 'own' },
+	{
+		table: 'leaderboard_rank_snapshots',
+		column: 'player_id',
+		kind: 'id',
+		data: 'own',
+	},
 	// Site content other people read: kept, by the standard id.
 	{
 		table: 'blog_post',
@@ -511,6 +517,13 @@ const NO_PLAYER_ID: { readonly [table: string]: readonly string[] } = {
 		'games_played',
 		'season_best',
 		'updated_at',
+	],
+	leaderboard_rank_snapshots: [
+		'season',
+		'mod_id',
+		'game_mode',
+		'taken_on',
+		'rank',
 	],
 	seasons: [
 		'id',
