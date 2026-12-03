@@ -53,6 +53,7 @@ describe('player id columns', () => {
 			'chat_logs.player_id',
 			'matchmaking_ratings.player_id',
 			'leaderboard_cache.player_id',
+			'leaderboard_rank_snapshots.player_id',
 			'grace_periods.player_id',
 			'match_run_logs.player_id',
 		])
