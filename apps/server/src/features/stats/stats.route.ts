@@ -14,7 +14,11 @@ import {
 } from '../../infrastructure/db/schema.js'
 import { usernameBannedAmong } from '../../infrastructure/gateways/ban.gateway.js'
 import { getCurrentSeason } from '../../infrastructure/gateways/rating.gateway.js'
-import { countLeaderboard, leaderboardPage } from '../../infrastructure/gateways/stats.gateway.js'
+import {
+	countLeaderboard,
+	lastWeekSnapshotOn,
+	leaderboardPage,
+} from '../../infrastructure/gateways/stats.gateway.js'
 import { AppError } from '../../shared/utils/errors.js'
 import { MAX_PAGE, queryInt } from '../../shared/utils/query-int.js'
 import { createTtlCache } from '../../shared/utils/ttl-cache.js'
@@ -114,11 +118,13 @@ export function createStatsRouter({
 			const search =
 				typeof req.query.search === 'string' ? req.query.search.trim() : ''
 			const term = search ? `%${search}%` : null
+			const minGames = queryInt(req.query.minGames, 0, 0, 1_000_000)
 
-			const query = { modId, gameMode, seasonId, term }
+			const query = { modId, gameMode, seasonId, term, minGames }
+			const lastWeekOn = await lastWeekSnapshotOn(query)
 			const [total, rows] = await Promise.all([
 				countLeaderboard(query),
-				leaderboardPage(query, pageSize, offset),
+				leaderboardPage(query, pageSize, offset, lastWeekOn),
 			])
 			const entries = rows.map((r) => ({
 				rank: r.rank,
@@ -129,12 +135,15 @@ export function createStatsRouter({
 				losses: r.losses,
 				gamesPlayed: r.gamesPlayed,
 				seasonBest: seasonBestOut({ seasonBest: r.seasonBest, seasonBestText: r.seasonBestText }),
+				rankLastWeek: r.rankLastWeek,
 			}))
 
 			res.json({
 				season: seasonId,
 				modId,
 				gameMode,
+				// The snapshot day "Last week" is measured from; null hides the column.
+				lastWeekOn,
 				page,
 				pageSize,
 				total,
