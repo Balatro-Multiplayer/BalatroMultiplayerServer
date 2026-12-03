@@ -88,3 +88,32 @@ export function formatMetric(
   // A score is score text; a plain number shows as the same score.
   return displayScore(typeof value === 'string' ? value : fromNumber(value)) ?? '-'
 }
+
+/** Wins over decided games, from 0 to 1; null before any. */
+export function winRate(wins: number, losses: number): number | null {
+  const decided = wins + losses
+  return decided === 0 ? null : wins / decided
+}
+
+/**
+ * Places climbed since last week's snapshot: positive up, negative down. Null
+ * when the player was not on the board then.
+ */
+export function placesMoved(
+  rank: number,
+  rankLastWeek: number | null
+): number | null {
+  return rankLastWeek == null ? null : rankLastWeek - rank
+}
+
+/** The game counts the board can be narrowed to, besides any. */
+export const MIN_GAMES_OPTIONS = [25, 50, 100, 200] as const
+
+/** A snapshot day, YYYY-MM-DD, as "26 Nov". */
+export function shortDay(day: string): string {
+  return new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  })
+}

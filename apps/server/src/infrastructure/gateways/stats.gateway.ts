@@ -14,6 +14,8 @@ export interface LeaderboardQuery {
 	seasonId: number
 	/** A name search; matches the player's own names, never a Ban name. */
 	term: string | null
+	/** Lists only players with at least this many games; ranks stay the board's. */
+	minGames: number
 }
 
 export interface LeaderboardRow {
@@ -27,7 +29,12 @@ export interface LeaderboardRow {
 	gamesPlayed: number
 	seasonBest: unknown
 	seasonBestText: string | null
+	/** The player's rank in the snapshot asked for; null if they weren't on the board then. */
+	rankLastWeek: number | null
 }
+
+/** The board's order: the list and the snapshots rank the same way. */
+const boardOrder = sql`${effectiveRating} DESC, r.wins DESC, r.player_id ASC`
 
 /** How many players the board lists for the query. */
 export async function countLeaderboard(q: LeaderboardQuery): Promise<number> {
@@ -36,7 +43,7 @@ export async function countLeaderboard(q: LeaderboardQuery): Promise<number> {
 		FROM matchmaking_ratings r
 		JOIN players p ON p.id = r.player_id
 		WHERE r.mod_id = ${q.modId} AND r.game_mode = ${q.gameMode} AND r.season = ${q.seasonId}
-		  AND r.games_played >= ${PLACEMENT_GAMES}
+		  AND r.games_played >= ${Math.max(PLACEMENT_GAMES, q.minGames)}
 		  ${q.term ? sql`AND NOT ${usernameBannedSql} AND (p.steam_name ILIKE ${q.term} OR p.discord_username ILIKE ${q.term})` : sql``}
 	`)
 	return Number((res.rows[0] as { total: number } | undefined)?.total ?? 0)
@@ -44,31 +51,50 @@ export async function countLeaderboard(q: LeaderboardQuery): Promise<number> {
 
 /**
  * One page of the board. Rank is a window over the whole board, so a search
- * keeps each match's true global rank. The shown name comes from
- * `shownNameOf`, the one place that decides it.
+ * or a games filter keeps each player's true global rank. The shown name comes
+ * from `shownNameOf`, the one place that decides it. With `snapshotOn`, each
+ * row also carries the player's rank in that day's snapshot.
  */
 export async function leaderboardPage(
 	q: LeaderboardQuery,
 	pageSize: number,
 	offset: number,
+	snapshotOn: string | null = null,
 ): Promise<LeaderboardRow[]> {
+	const filters = [
+		q.term
+			? sql`NOT ranked.username_banned AND (ranked.steam_name ILIKE ${q.term} OR ranked.discord_username ILIKE ${q.term})`
+			: null,
+		q.minGames > PLACEMENT_GAMES
+			? sql`ranked.games_played >= ${q.minGames}`
+			: null,
+	].filter((f) => f !== null)
 	const res = await db.execute(sql`
-		SELECT rank, player_id, steam_name, discord_username, use_discord_name, nakama_user_id, username_banned,
-		       rating, wins, losses, games_played, season_best, season_best_text
+		SELECT ranked.rank, ranked.player_id, ranked.steam_name, ranked.discord_username, ranked.use_discord_name,
+		       ranked.nakama_user_id, ranked.username_banned, ranked.rating, ranked.wins, ranked.losses,
+		       ranked.games_played, ranked.season_best, ranked.season_best_text,
+		       ${snapshotOn ? sql`s.rank` : sql`NULL`} AS rank_last_week
 		FROM (
 			SELECT
 				r.player_id,
 				p.steam_name, p.discord_username, p.use_discord_name, p.nakama_user_id,
 				${usernameBannedSql} AS username_banned,
 				${effectiveRating} AS rating, r.wins, r.losses, r.games_played, r.season_best, r.season_best_text,
-				ROW_NUMBER() OVER (ORDER BY ${effectiveRating} DESC, r.wins DESC, r.player_id ASC) AS rank
+				ROW_NUMBER() OVER (ORDER BY ${boardOrder}) AS rank
 			FROM matchmaking_ratings r
 			JOIN players p ON p.id = r.player_id
 			WHERE r.mod_id = ${q.modId} AND r.game_mode = ${q.gameMode} AND r.season = ${q.seasonId}
 			  AND r.games_played >= ${PLACEMENT_GAMES}
 		) ranked
-		${q.term ? sql`WHERE (NOT ranked.username_banned AND (ranked.steam_name ILIKE ${q.term} OR ranked.discord_username ILIKE ${q.term}))` : sql``}
-		ORDER BY rank
+		${
+			snapshotOn
+				? sql`LEFT JOIN leaderboard_rank_snapshots s
+					ON s.season = ${q.seasonId} AND s.mod_id = ${q.modId} AND s.game_mode = ${q.gameMode}
+					AND s.taken_on = ${snapshotOn}::date AND s.player_id = ranked.player_id`
+				: sql``
+		}
+		${filters.length > 0 ? sql`WHERE ${sql.join(filters, sql` AND `)}` : sql``}
+		ORDER BY ranked.rank
 		LIMIT ${pageSize} OFFSET ${offset}
 	`)
 	return res.rows.map((row) => {
@@ -92,8 +118,60 @@ export async function leaderboardPage(
 			gamesPlayed: Number(r.games_played),
 			seasonBest: r.season_best,
 			seasonBestText: (r.season_best_text as string | null) ?? null,
+			rankLastWeek: r.rank_last_week == null ? null : Number(r.rank_last_week),
 		}
 	})
+}
+
+/** How long rank snapshots are kept. */
+export const RANK_SNAPSHOT_KEEP_DAYS = 30
+
+/**
+ * Writes the day's rank on every board of the season, once: a later call for
+ * the same day writes nothing. Drops snapshots past the keep time. Answers how
+ * many ranks it wrote.
+ */
+export async function snapshotRanks(
+	seasonId: number,
+	takenOn: string,
+): Promise<number> {
+	const res = await db.execute(sql`
+		INSERT INTO leaderboard_rank_snapshots (season, mod_id, game_mode, taken_on, player_id, rank)
+		SELECT r.season, r.mod_id, r.game_mode, ${takenOn}::date, r.player_id,
+			ROW_NUMBER() OVER (PARTITION BY r.mod_id, r.game_mode ORDER BY ${boardOrder})
+		FROM matchmaking_ratings r
+		JOIN players p ON p.id = r.player_id
+		WHERE r.season = ${seasonId} AND r.games_played >= ${PLACEMENT_GAMES}
+		  AND NOT EXISTS (
+			SELECT 1 FROM leaderboard_rank_snapshots s WHERE s.season = ${seasonId} AND s.taken_on = ${takenOn}::date
+		  )
+		ON CONFLICT DO NOTHING
+	`)
+	await db.execute(sql`
+		DELETE FROM leaderboard_rank_snapshots
+		WHERE taken_on < ${takenOn}::date - ${RANK_SNAPSHOT_KEEP_DAYS}::int
+	`)
+	return res.rowCount ?? 0
+}
+
+/**
+ * The day of the board's snapshot to measure "Last week" against: the latest
+ * one taken 7 to 14 days ago. Null on a season that has ended, or before the
+ * board has one that old.
+ */
+export async function lastWeekSnapshotOn(
+	q: Pick<LeaderboardQuery, 'modId' | 'gameMode' | 'seasonId'>,
+): Promise<string | null> {
+	const res = await db.execute(sql`
+		SELECT max(s.taken_on)::text AS taken_on
+		FROM leaderboard_rank_snapshots s
+		JOIN seasons ON seasons.id = s.season AND seasons.ended_at IS NULL
+		WHERE s.season = ${q.seasonId} AND s.mod_id = ${q.modId} AND s.game_mode = ${q.gameMode}
+		  AND s.taken_on BETWEEN (now() AT TIME ZONE 'UTC')::date - 14 AND (now() AT TIME ZONE 'UTC')::date - 7
+	`)
+	return (
+		(res.rows[0] as { taken_on: string | null } | undefined)?.taken_on ?? null
+	)
 }
 
 export const statsRepository: IStatsRepository = {

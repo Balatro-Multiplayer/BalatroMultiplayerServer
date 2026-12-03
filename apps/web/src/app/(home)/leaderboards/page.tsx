@@ -4,10 +4,18 @@ import { useQuery } from '@tanstack/react-query'
 import { parseAsInteger, parseAsString, useQueryState } from 'nuqs'
 import { Suspense, useEffect, useState } from 'react'
 import { BetaBoardTable } from '@/components/beta-seasons/board-table'
+import { PlacesMoved } from '@/components/places-moved'
 import { RankBadge } from '@/components/rank-badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { apiFetch } from '@/lib/api'
 import {
   BETA_SEASONS_PATH,
@@ -26,7 +34,10 @@ import {
   formatMetric,
   gameModeKey,
   LEADERBOARD_CATEGORIES,
+  MIN_GAMES_OPTIONS,
   seasonLabel,
+  shortDay,
+  winRate,
 } from '@/lib/leaderboards'
 
 interface Season {
@@ -46,6 +57,8 @@ interface LeaderboardEntry {
   losses: number
   gamesPlayed: number
   seasonBest: number | string | null
+  /** Rank in last week's snapshot; null if not on the board then. */
+  rankLastWeek: number | null
 }
 
 interface BoardCountsResponse {
@@ -62,6 +75,8 @@ interface LeaderboardResponse {
   season: number
   modId: string
   gameMode: string
+  /** The snapshot day "Last week" is measured from; null until there is one. */
+  lastWeekOn: string | null
   page: number
   pageSize: number
   total: number
@@ -93,6 +108,8 @@ function LeaderboardsContent() {
   const [seasonParam, setSeasonParam] = useQueryState('season', parseAsInteger)
   // A Beta Season is picked apart from the live seasons: its own param.
   const [betaParam, setBetaParam] = useQueryState('beta', parseAsInteger)
+  // Players with fewer games are left out; ranks stay the board's.
+  const [minGames, setMinGames] = useQueryState('minGames', parseAsInteger)
   const [page, setPage] = useState(1)
   const [debouncedSearch, setDebouncedSearch] = useState('')
 
@@ -157,10 +174,11 @@ function LeaderboardsContent() {
         selectedSeason,
         page,
         debouncedSearch,
+        minGames,
       ],
       queryFn: () =>
         apiFetch(
-          `/stats/leaderboard?modId=${encodeURIComponent(category.modId)}&gameMode=${encodeURIComponent(gameModeKey(mode.id))}${selectedSeason != null ? `&season=${selectedSeason}` : ''}&page=${page}${debouncedSearch ? `&search=${encodeURIComponent(debouncedSearch)}` : ''}`
+          `/stats/leaderboard?modId=${encodeURIComponent(category.modId)}&gameMode=${encodeURIComponent(gameModeKey(mode.id))}${selectedSeason != null ? `&season=${selectedSeason}` : ''}&page=${page}${debouncedSearch ? `&search=${encodeURIComponent(debouncedSearch)}` : ''}${minGames ? `&minGames=${minGames}` : ''}`
         ),
       enabled:
         !betaSeason &&
@@ -188,6 +206,7 @@ function LeaderboardsContent() {
     })
 
   const entries = leaderboardData?.entries ?? []
+  const lastWeekOn = leaderboardData?.lastWeekOn ?? null
   const board = betaSeason ? betaBoardData : leaderboardData
   const boardLoading = betaSeason ? betaLoading : lbLoading
 
@@ -300,12 +319,35 @@ function LeaderboardsContent() {
 
       {/* Search + table */}
       <div className='space-y-4'>
-        <Input
-          placeholder='Search players…'
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className='max-w-sm'
-        />
+        <div className='flex flex-wrap items-center gap-2'>
+          <Input
+            placeholder='Search players…'
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className='max-w-sm'
+          />
+          {!betaSeason && (
+            <Select
+              value={String(minGames ?? 0)}
+              onValueChange={(v) => {
+                setMinGames(v === '0' ? null : Number(v))
+                setPage(1)
+              }}
+            >
+              <SelectTrigger aria-label='Minimum games'>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value='0'>Any number of games</SelectItem>
+                {MIN_GAMES_OPTIONS.map((n) => (
+                  <SelectItem key={n} value={String(n)}>
+                    {n}+ games
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </div>
 
         <Card>
           <CardHeader>
@@ -335,19 +377,31 @@ function LeaderboardsContent() {
                   <thead>
                     <tr className='border-border border-b bg-muted/40'>
                       {[
-                        'Rank',
-                        'Player',
-                        'Rating',
-                        ...(category.metricLabel ? [category.metricLabel] : []),
-                        'W',
-                        'L',
-                        'Games',
+                        { label: 'Rank' },
+                        ...(lastWeekOn
+                          ? [
+                              {
+                                label: 'Last week',
+                                title: `Places moved since ${shortDay(lastWeekOn)}`,
+                              },
+                            ]
+                          : []),
+                        { label: 'Player' },
+                        { label: 'Rating' },
+                        ...(category.metricLabel
+                          ? [{ label: category.metricLabel }]
+                          : []),
+                        { label: 'W' },
+                        { label: 'L' },
+                        { label: 'Win rate' },
+                        { label: 'Games' },
                       ].map((h) => (
                         <th
-                          key={h}
-                          className='px-4 py-3 text-left font-semibold text-muted-foreground text-xs uppercase tracking-wide'
+                          key={h.label}
+                          title={h.title}
+                          className='whitespace-nowrap px-4 py-3 text-left font-semibold text-muted-foreground text-xs uppercase tracking-wide'
                         >
-                          {h}
+                          {h.label}
                         </th>
                       ))}
                     </tr>
@@ -361,6 +415,14 @@ function LeaderboardsContent() {
                         <td className='px-4 py-3'>
                           <RankBadge rank={entry.rank} />
                         </td>
+                        {lastWeekOn && (
+                          <td className='px-4 py-3'>
+                            <PlacesMoved
+                              rank={entry.rank}
+                              rankLastWeek={entry.rankLastWeek}
+                            />
+                          </td>
+                        )}
                         <td className='px-4 py-3 font-semibold'>
                           <a
                             href={`/players/${entry.playerId}`}
@@ -382,6 +444,9 @@ function LeaderboardsContent() {
                         </td>
                         <td className='px-4 py-3 text-bal-red'>
                           {entry.losses}
+                        </td>
+                        <td className='px-4 py-3 tabular-nums'>
+                          {formatWinRate(entry.wins, entry.losses)}
                         </td>
                         <td className='px-4 py-3 text-muted-foreground'>
                           {entry.gamesPlayed}
@@ -428,4 +493,9 @@ function LeaderboardsContent() {
       </div>
     </div>
   )
+}
+
+function formatWinRate(wins: number, losses: number): string {
+  const rate = winRate(wins, losses)
+  return rate === null ? '-' : `${Math.round(rate * 100)}%`
 }
