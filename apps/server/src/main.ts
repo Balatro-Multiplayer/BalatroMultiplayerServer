@@ -14,6 +14,7 @@ import { startRetentionJob } from './features/nakama/retention.job.js'
 import { startRetentionSweepJob } from './features/retention/sweep.job.js'
 import { startBanEndJob } from './features/punishments/ban-end.job.js'
 import { startSeasonJob } from './features/ratings/season.job.js'
+import { startRankSnapshotJob } from './features/stats/rank-snapshot.job.js'
 import { db, pool } from './infrastructure/db/index.js'
 import { loadConfigFromDb } from './infrastructure/gateways/config.gateway.js'
 import { purgeReportedLobbyMessages } from './infrastructure/gateways/moderation-retention.gateway.js'
@@ -148,6 +149,8 @@ async function start() {
 		// ...and Nakama drops what they no longer keep.
 		startRetentionJob()
 		startSeasonJob()
+		// A daily rank snapshot for the Leaderboards page's "Last week" column.
+		startRankSnapshotJob()
 		// Players hear when a ban ends.
 		startBanEndJob()
 		// A release pinned through the GitHub proxy moves to Thunderstore.
