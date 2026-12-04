@@ -130,13 +130,13 @@ describe('a player in the range, and two players outside it', () => {
 })
 
 describe('a player in the range waits for one below it', () => {
-	// X is in the upper range (1500, floor 1200) and L is 500 below X, 200
-	// below the floor. L's window has to grow 500 wide to take X in: 150 and
-	// 50 more every 30s, so at 210s. X's range opens up at 90s (the 300 to the
+	// X is in the upper range (1500, floor 1200) and L is 450 below X, 150
+	// below the floor. L's window has to grow 450 wide (the cap) to take X in:
+	// 150 and 50 more every 30s, so at 180s. X's range opens up at 90s (the 300 to the
 	// floor), and from there it too grows past the floor.
 	it('the lower player takes the upper one in only once their window grows to reach them', async () => {
 		const x = await player('GrowX', 1500)
-		const l = await player('GrowL', 1000)
+		const l = await player('GrowL', 1050)
 		await enter(x, RANGES)
 		await enter(l, RANGES)
 		await sleep(PASS_MS)
@@ -149,7 +149,7 @@ describe('a player in the range waits for one below it', () => {
 			expect(actual, `at ${wait}s`).toBe(expected)
 			if (actual) firstMatch = wait
 		}
-		expect(firstMatch).toBe(210)
+		expect(firstMatch).toBe(180)
 		expect(await x.c.waitMatched(1000)).toEqual(idsOf(x, l))
 		expect(instantOpenAt(1500, RANGES)).toBe(90)
 	})
@@ -157,11 +157,11 @@ describe('a player in the range waits for one below it', () => {
 	it('with the range off, the lower player needs the full window to reach, and the upper player is not held back', async () => {
 		await configure(null)
 		const x = await player('NoRangeX', 1500)
-		const l = await player('NoRangeL', 1000)
+		const l = await player('NoRangeL', 1050)
 		await enter(x, null)
 		await enter(l, null)
 		await sleep(PASS_MS)
-		// Each player alone reaches 500 at 210s, the same moment, since the
+		// Each player alone reaches 450 at 180s, the same moment, since the
 		// range grows at the normal rate: the range changes who is in a pool,
 		// not how fast a window grows.
 		let firstMatch: number | null = null
@@ -171,14 +171,14 @@ describe('a player in the range waits for one below it', () => {
 			expect(actual, `at ${wait}s`).toBe(canMatch(x, l, wait, null))
 			if (actual) firstMatch = wait
 		}
-		expect(firstMatch).toBe(210)
+		expect(firstMatch).toBe(180)
 	})
 })
 
 describe('a third player queues between them, closer to the lower player', () => {
 	it('the lower player and the third match; the upper player keeps waiting', async () => {
 		const x = await player('TriX', 1500)
-		const l = await player('TriL', 1000)
+		const l = await player('TriL', 1050)
 		await enter(x, RANGES)
 		await enter(l, RANGES)
 		await sleep(PASS_MS)
@@ -187,7 +187,7 @@ describe('a third player queues between them, closer to the lower player', () =>
 			expect([matched(x), matched(l)], `at ${wait}s`).toEqual([false, false])
 		}
 
-		// 1100 is outside the range (floor 1200), 100 above L, 400 below X.
+		// 1100 is outside the range (floor 1200), 50 above L, 400 below X.
 		const m = await player('TriM', 1100)
 		await enter(m, RANGES)
 		expect(canMatch(m, l, 0, RANGES)).toBe(true)
@@ -204,31 +204,31 @@ describe('a third player queues between them, closer to the lower player', () =>
 	})
 
 	it('a third player arriving as the lower player reaches the upper one: exactly two of the three match, and they could match each other', async () => {
-		// At 210s L's window takes X in, and X's own window (grown past the
+		// At 180s L's window takes X in, and X's own window (grown past the
 		// floor) takes in both L and the newcomer M. The matchmaker is free to
 		// pick any pair that fits, but only two are ever matched (max count 2).
 		const x = await player('LateX', 1500)
-		const l = await player('LateL', 1000)
+		const l = await player('LateL', 1050)
 		await enter(x, RANGES)
 		await enter(l, RANGES)
 		await sleep(PASS_MS)
-		for (const wait of [30, 60, 90, 120, 150, 180]) {
+		for (const wait of [30, 60, 90, 120, 150]) {
 			await advance([x, l], wait, RANGES)
 			expect([matched(x), matched(l)], `at ${wait}s`).toEqual([false, false])
 		}
 		const m = await player('LateM', 1100)
 		await enter(m, RANGES)
-		await advance([x, l], 210, RANGES)
+		await advance([x, l], 180, RANGES)
 		const made = [x, l, m].filter(matched)
 		expect(made.length).toBe(2)
-		// X and L queued 210s ago in this step; M has just queued.
+		// X and L queued 180s ago in this step; M has just queued.
 		const [p, q] = made
-		const waited = (who: Player) => (who === m ? 0 : 210)
+		const waited = (who: Player) => (who === m ? 0 : 180)
 		const fits =
 			inWindow(q.rating, rankedWindow(p.rating, waited(p), RANGES)) ||
 			inWindow(p.rating, rankedWindow(q.rating, waited(q), RANGES))
 		expect(fits).toBe(true)
 		expect(await made[0].c.waitMatched(1000)).toEqual(idsOf(made[0], made[1]))
-		console.info(`at 210s with a third player: matched ${made.map((p) => p.rating).join(' and ')}`)
+		console.info(`at 180s with a third player: matched ${made.map((p) => p.rating).join(' and ')}`)
 	})
 })

@@ -10,11 +10,11 @@ const window = (rating: number, wait: number, r = ranges) => {
 }
 
 describe('the normal window', () => {
-	it('starts at 150, grows 50 every 30 seconds and stops at 600', () => {
-		expect([rankedSpread(0), rankedSpread(30), rankedSpread(1000)]).toEqual([150, 200, 600])
+	it('starts at 150, grows 50 every 30 seconds and stops at 450', () => {
+		expect([rankedSpread(0), rankedSpread(30), rankedSpread(1000)]).toEqual([150, 200, 450])
 	})
 	it('takes the time to span a gap', () => {
-		expect([0, 150, 151, 300, 600, 5000].map(secsToSpan)).toEqual([0, 0, 30, 90, 270, 270])
+		expect([0, 150, 151, 300, 450, 600, 5000].map(secsToSpan)).toEqual([0, 0, 30, 90, 180, 180, 180])
 	})
 })
 
@@ -32,7 +32,7 @@ describe('the instant ranges', () => {
 		expect(instantOpenAt(1500, { ...ranges, floorMultiplier: 2 })).toBe(180)
 		expect(instantOpenAt(1500, { ...ranges, floorMultiplier: 0.5 })).toBe(45)
 		expect(instantOpenAt(1250, ranges)).toBe(0)
-		expect(instantOpenAt(2000, ranges)).toBe(270)
+		expect(instantOpenAt(2000, ranges)).toBe(180)
 		expect(instantOpenAt(800, ranges)).toBeNull()
 	})
 })
@@ -47,9 +47,9 @@ describe('the window', () => {
 		expect(window(1500, 89)).toEqual([1200, null])
 		expect(window(1500, 90)).toEqual([1200, null])
 		expect(window(1500, 120)).toEqual([1150, null])
-		expect(window(1500, 1000)).toEqual([750, null])
-		expect(window(2000, 270)).toEqual([1200, null])
-		expect(window(2000, 300)).toEqual([1150, null])
+		expect(window(1500, 1000)).toEqual([900, null])
+		expect(window(2000, 180)).toEqual([1200, null])
+		expect(window(2000, 210)).toEqual([1150, null])
 		expect(window(1500, 150, { ...ranges, floorMultiplier: 2 })).toEqual([1200, null])
 		expect(window(1500, 180, { ...ranges, floorMultiplier: 2 })).toEqual([1050, null])
 	})

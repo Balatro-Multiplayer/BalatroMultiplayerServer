@@ -8,7 +8,7 @@
 export const SPREAD_INITIAL = 150
 export const SPREAD_RATE = 50
 export const SPREAD_SECS = 30
-export const SPREAD_CAP = 600
+export const SPREAD_CAP = 450
 export const EXTRA_CAP = SPREAD_CAP - SPREAD_INITIAL
 
 // The answer of the queue_ranges RPC.
