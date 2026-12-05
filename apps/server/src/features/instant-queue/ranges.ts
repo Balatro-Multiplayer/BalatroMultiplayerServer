@@ -6,6 +6,8 @@
 // players of the queue's leaderboard: Nakama then works out the rating of the
 // Nth player each time someone queues. Pure: the route and the gateway use it.
 
+import { BOARD_NAMES, type BoardMods, boardName } from '@bmp/types'
+
 export interface InstantRange {
 	// The queue's ranges apply only while on; the values are kept when off.
 	enabled: boolean
@@ -34,6 +36,16 @@ export const EMPTY_RANGE: InstantRange = {
 	floorTopN: null,
 }
 
+// Until staff save a range for it, a ranked board's queue lets its top 100
+// queue among each other at once. Any other queue has no range.
+export const DEFAULT_TOP_N = 100
+
+export function defaultRange(modId: string, gameMode: string): InstantRange {
+	return boardName(modId, gameMode) === undefined
+		? { ...EMPTY_RANGE }
+		: { ...EMPTY_RANGE, enabled: true, floorTopN: DEFAULT_TOP_N }
+}
+
 const NAME_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/
 
 export const isQueueName = (value: unknown): value is string =>
@@ -49,6 +61,23 @@ export const isSet = (range: InstantRange): boolean =>
 // A range that Nakama and the mod act on: on, with an edge.
 export const isActive = (range: InstantRange): boolean =>
 	range.enabled && isSet(range)
+
+// Every range Nakama and the mod act on, keyed as Nakama's config keys them:
+// each ranked board's default, replaced by the saved range where staff saved
+// one (a saved range that is off turns the default off too).
+export function activeRanges(
+	saved: { modId: string; gameMode: string; range: InstantRange }[],
+): Record<string, InstantRange> {
+	const all: Record<string, InstantRange> = {}
+	for (const [modId, mod] of Object.entries(BOARD_NAMES as BoardMods))
+		for (const gameMode of Object.keys(mod.modes))
+			all[rangeKey(modId, gameMode)] = defaultRange(modId, gameMode)
+	for (const s of saved) all[rangeKey(s.modId, s.gameMode)] = s.range
+	const out: Record<string, InstantRange> = {}
+	for (const [key, range] of Object.entries(all))
+		if (isActive(range)) out[key] = range
+	return out
+}
 
 function parseEdge(
 	value: unknown,

@@ -1,9 +1,9 @@
 import { BOARD_NAMES, type BoardMods, boardName } from '@bmp/types'
 import { and, asc, desc, eq, gte, isNull, lte, sql } from 'drizzle-orm'
 import {
-	EMPTY_RANGE,
 	type InstantRange,
-	isActive,
+	activeRanges,
+	defaultRange,
 	rangeKey,
 } from '../../features/instant-queue/ranges.js'
 import { PLACEMENT_GAMES } from '../../features/ratings/elo.js'
@@ -49,17 +49,19 @@ function rangeOf(row: {
 	}
 }
 
-// Every range Nakama and the mod act on (on, with an edge), keyed as Nakama's config keys them.
+// Every range Nakama and the mod act on (on, with an edge), keyed as Nakama's
+// config keys them: the saved ones, and each ranked board's default.
 export async function loadInstantRanges(
 	exec: DbExecutor = db,
 ): Promise<Record<string, InstantRange>> {
 	const rows = await exec.select().from(instantQueueRanges)
-	const out: Record<string, InstantRange> = {}
-	for (const row of rows) {
-		const range = rangeOf(row)
-		if (isActive(range)) out[rangeKey(row.modId, row.gameMode)] = range
-	}
-	return out
+	return activeRanges(
+		rows.map((row) => ({
+			modId: row.modId,
+			gameMode: row.gameMode,
+			range: rangeOf(row),
+		})),
+	)
 }
 
 export interface InstantQueueRow {
@@ -108,7 +110,7 @@ export async function listInstantQueues(
 				modId,
 				gameMode,
 				label: labelOf(modId, gameMode),
-				range: { ...EMPTY_RANGE },
+				range: defaultRange(modId, gameMode),
 				rated: 0,
 			}
 			rows.set(key, r)
@@ -229,5 +231,5 @@ export async function getInstantRange(
 			),
 		)
 		.limit(1)
-	return row ? rangeOf(row) : { ...EMPTY_RANGE }
+	return row ? rangeOf(row) : defaultRange(modId, gameMode)
 }
