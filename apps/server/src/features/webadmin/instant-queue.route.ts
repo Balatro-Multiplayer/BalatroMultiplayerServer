@@ -16,6 +16,7 @@ import { AppError } from '../../shared/utils/errors.js'
 import { staffRoleOf } from '../../shared/utils/staff-role.js'
 import {
 	MAX_RANGE_RATING,
+	MAX_TOP_N,
 	isQueueName,
 	parseRange,
 } from '../instant-queue/ranges.js'
@@ -65,12 +66,7 @@ router.get('/instant-queue', async (_req, res, next) => {
 		const withCounts = await Promise.all(
 			queues.map(async (q) => ({
 				...q,
-				counts: await countInRange(
-					q.modId,
-					q.gameMode,
-					q.range.floor,
-					q.range.ceiling,
-				),
+				counts: await countInRange(q.modId, q.gameMode, q.range),
 			})),
 		)
 		res.json({ queues: withCounts })
@@ -90,6 +86,14 @@ function edgeOf(value: unknown): number | null {
 	return n
 }
 
+function topNOf(value: unknown): number | null {
+	if (value === undefined || value === '') return null
+	const n = Number(value)
+	if (!Number.isInteger(n) || n < 1 || n > MAX_TOP_N)
+		throw new AppError(`Top N is a whole number from 1 to ${MAX_TOP_N}`, 400)
+	return n
+}
+
 // The player count of the edges being typed, before they are saved.
 router.get('/instant-queue/count', async (req, res, next) => {
 	try {
@@ -97,12 +101,11 @@ router.get('/instant-queue/count', async (req, res, next) => {
 		if (!isQueueName(modId) || !isQueueName(gameMode))
 			throw new AppError('modId and gameMode are required', 400)
 		res.json(
-			await countInRange(
-				modId,
-				gameMode,
-				edgeOf(req.query.floor),
-				edgeOf(req.query.ceiling),
-			),
+			await countInRange(modId, gameMode, {
+				floor: edgeOf(req.query.floor),
+				ceiling: edgeOf(req.query.ceiling),
+				floorTopN: topNOf(req.query.floorTopN),
+			}),
 		)
 	} catch (err) {
 		next(err)
@@ -135,12 +138,7 @@ router.put('/instant-queue/:modId/:gameMode', async (req, res, next) => {
 			modId,
 			gameMode,
 			range: parsed.range,
-			counts: await countInRange(
-				modId,
-				gameMode,
-				parsed.range.floor,
-				parsed.range.ceiling,
-			),
+			counts: await countInRange(modId, gameMode, parsed.range),
 		})
 	} catch (err) {
 		next(err)

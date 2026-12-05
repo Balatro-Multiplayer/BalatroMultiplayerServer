@@ -11,15 +11,19 @@ export const CONFIG_KEY = 'global'
 // A ranked queue's instant range (matchmaking/instant_queue.ts): the rating
 // floor and ceiling whose players queue among each other at once, and the
 // multiplier on how long each waits before its range opens up. null: no range
-// on that side.
+// on that side. floorTopN sets the floor by leaderboard place instead: the
+// rating of the board's Nth player, looked up when a player queues (floor is
+// then null).
 export interface InstantRange {
 	floor: number | null
 	ceiling: number | null
 	floorMultiplier: number
 	ceilingMultiplier: number
+	floorTopN: number | null
 }
 
 const MAX_RANGE_RATING = 10000
+export const MAX_TOP_N = 1000
 const RANGE_KEY_PATTERN = /^[^\s]{1,258}$/
 
 function edgeOf(value: unknown): number | null | undefined {
@@ -28,27 +32,41 @@ function edgeOf(value: unknown): number | null | undefined {
 	return undefined
 }
 
+function topNOf(value: unknown): number | null | undefined {
+	if (value === null || value === undefined) return null
+	if (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_TOP_N) return value
+	return undefined
+}
+
 function multiplierOf(value: unknown): number | undefined {
 	return typeof value === 'number' && isFinite(value) && value >= 0.1 && value <= 10 ? value : undefined
 }
 
 // The valid ranges of a pushed {'modId:mode': range} map; an invalid entry
-// (or a ceiling not below its floor) is dropped.
+// (or a ceiling not below its floor) is dropped. A top N floor wins over a
+// rating floor.
 export function instantRangesOf(value: unknown): { [key: string]: InstantRange } | null {
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
 	const out: { [key: string]: InstantRange } = {}
 	for (const key in value as { [key: string]: unknown }) {
 		const raw = (value as { [key: string]: unknown })[key] as { [key: string]: unknown } | null
 		if (!RANGE_KEY_PATTERN.test(key) || typeof raw !== 'object' || raw === null) continue
-		const floor = edgeOf(raw.floor)
+		const floorTopN = topNOf(raw.floorTopN)
+		const floor = floorTopN ? null : edgeOf(raw.floor)
 		const ceiling = edgeOf(raw.ceiling)
 		const floorMultiplier = multiplierOf(raw.floorMultiplier)
 		const ceilingMultiplier = multiplierOf(raw.ceilingMultiplier)
-		if (floor === undefined || ceiling === undefined || floorMultiplier === undefined || ceilingMultiplier === undefined)
+		if (
+			floorTopN === undefined ||
+			floor === undefined ||
+			ceiling === undefined ||
+			floorMultiplier === undefined ||
+			ceilingMultiplier === undefined
+		)
 			continue
-		if (floor === null && ceiling === null) continue
+		if (floor === null && ceiling === null && floorTopN === null) continue
 		if (floor !== null && ceiling !== null && ceiling >= floor) continue
-		out[key] = { floor, ceiling, floorMultiplier, ceilingMultiplier }
+		out[key] = { floor, ceiling, floorMultiplier, ceilingMultiplier, floorTopN }
 	}
 	return out
 }

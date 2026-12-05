@@ -23,10 +23,11 @@ export async function adminRpc(id: string, body: object): Promise<any> {
 }
 
 // The season ratings are read from, and the ranges the website would have set
-// (instantQueue is keyed 'modId:mode').
-export async function configure(ranges: Ranges | null): Promise<void> {
+// (instantQueue is keyed 'modId:mode'). A top N floor is set in place of a
+// rating floor; Nakama turns it into one when a player asks (queue_ranges).
+export async function configure(ranges: (Ranges & { floorTopN?: number | null }) | null, season = 1): Promise<void> {
 	await adminRpc('admin_config_set', {
-		season: 1,
+		season,
 		instantQueue: ranges ? { [`${MOD_ID}:${MODE}`]: ranges } : {},
 	})
 }
@@ -79,11 +80,11 @@ export class TestClient {
 	}
 
 	// A rating on the queue's board, as the API's rating push writes it.
-	async setRating(rating: number): Promise<void> {
+	async setRating(rating: number, season = 1): Promise<void> {
 		await adminRpc('admin_ratings_set', {
 			modId: MOD_ID,
 			mode: MODE,
-			season: 1,
+			season,
 			entries: [
 				{
 					userId: this.userId,

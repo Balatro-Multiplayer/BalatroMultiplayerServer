@@ -11,6 +11,7 @@ describe('parseRange', () => {
 				ceiling: null,
 				floorMultiplier: 1,
 				ceilingMultiplier: 1,
+				floorTopN: null,
 			},
 		})
 	})
@@ -32,8 +33,22 @@ describe('parseRange', () => {
 				ceiling: 400,
 				floorMultiplier: 1.5,
 				ceilingMultiplier: 0.5,
+				floorTopN: null,
 			},
 		})
+	})
+
+	it('takes a top N floor in place of a rating floor', () => {
+		const parsed = parseRange({ floorTopN: 100, ceiling: 400 })
+		expect(parsed.ok && parsed.range).toMatchObject({
+			floor: null,
+			ceiling: 400,
+			floorTopN: 100,
+		})
+		expect(parseRange({ floorTopN: null }).ok).toBe(true)
+		expect(parseRange({ floor: 1200, floorTopN: 100 }).ok).toBe(false)
+		for (const floorTopN of [0, 1001, 1.5, '100'])
+			expect(parseRange({ floorTopN }).ok).toBe(false)
 	})
 
 	it('refuses an edge that is not a whole rating in range', () => {

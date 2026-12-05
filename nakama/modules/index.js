@@ -1599,10 +1599,16 @@ var RATINGS_COLLECTION = "ratings";
 var CONFIG_COLLECTION = "server_config";
 var CONFIG_KEY = "global";
 var MAX_RANGE_RATING = 1e4;
+var MAX_TOP_N = 1e3;
 var RANGE_KEY_PATTERN = /^[^\s]{1,258}$/;
 function edgeOf(value) {
   if (value === null) return null;
   if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_RANGE_RATING) return value;
+  return void 0;
+}
+function topNOf(value) {
+  if (value === null || value === void 0) return null;
+  if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_TOP_N) return value;
   return void 0;
 }
 function multiplierOf(value) {
@@ -1614,15 +1620,16 @@ function instantRangesOf(value) {
   for (const key in value) {
     const raw = value[key];
     if (!RANGE_KEY_PATTERN.test(key) || typeof raw !== "object" || raw === null) continue;
-    const floor = edgeOf(raw.floor);
+    const floorTopN = topNOf(raw.floorTopN);
+    const floor = floorTopN ? null : edgeOf(raw.floor);
     const ceiling = edgeOf(raw.ceiling);
     const floorMultiplier = multiplierOf(raw.floorMultiplier);
     const ceilingMultiplier = multiplierOf(raw.ceilingMultiplier);
-    if (floor === void 0 || ceiling === void 0 || floorMultiplier === void 0 || ceilingMultiplier === void 0)
+    if (floorTopN === void 0 || floor === void 0 || ceiling === void 0 || floorMultiplier === void 0 || ceilingMultiplier === void 0)
       continue;
-    if (floor === null && ceiling === null) continue;
+    if (floor === null && ceiling === null && floorTopN === null) continue;
     if (floor !== null && ceiling !== null && ceiling >= floor) continue;
-    out[key] = { floor, ceiling, floorMultiplier, ceilingMultiplier };
+    out[key] = { floor, ceiling, floorMultiplier, ceilingMultiplier, floorTopN };
   }
   return out;
 }
@@ -7424,12 +7431,47 @@ function mirrorToLeaderboard(nk, logger, run, id, mode, plan) {
 
 // src/matchmaking/instant_queue.ts
 var QUEUE_NAME_PATTERN2 = /^[A-Za-z0-9_.:-]{1,128}$/;
+var BOARD_PAGE = 100;
 var NO_RANGE = {
   floor: null,
   ceiling: null,
   floorMultiplier: 1,
-  ceilingMultiplier: 1
+  ceilingMultiplier: 1,
+  floorTopN: null
 };
+function topNFloor(nk, logger, modId, mode, n) {
+  const board = boardId(modId, mode, currentSeason(nk));
+  try {
+    let last = null;
+    let left = n;
+    let cursor = "";
+    while (left > 0) {
+      const page = nk.leaderboardRecordsList(board, null, Math.min(left, BOARD_PAGE), cursor, 0);
+      const records = page.records || [];
+      if (records.length > 0) last = records[records.length - 1].score;
+      left -= records.length;
+      if (records.length === 0 || !page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+    return last === null ? null : Math.floor(last);
+  } catch (e) {
+    logger.debug("queue_ranges: no top %d on %s: %v", n, board, e);
+    return null;
+  }
+}
+function resolveRange(nk, logger, modId, mode, range) {
+  let floor = range.floor;
+  if (range.floorTopN !== null) {
+    floor = topNFloor(nk, logger, modId, mode, range.floorTopN);
+    if (floor !== null && range.ceiling !== null && floor <= range.ceiling) floor = range.ceiling + 1;
+  }
+  return {
+    floor,
+    ceiling: range.ceiling,
+    floorMultiplier: range.floorMultiplier,
+    ceilingMultiplier: range.ceilingMultiplier
+  };
+}
 function rangeFor(config, modId, mode) {
   return config.instantQueue[modId + ":" + mode] || NO_RANGE;
 }
@@ -7439,7 +7481,7 @@ function rpcQueueRanges(ctx, logger, nk, payload) {
   const { modId, mode } = parsePayload(payload);
   if (typeof modId !== "string" || typeof mode !== "string" || !QUEUE_NAME_PATTERN2.test(modId) || !QUEUE_NAME_PATTERN2.test(mode))
     throw runtimeError(INVALID_ARGUMENT, "modId and mode are required");
-  return JSON.stringify(rangeFor(readConfig(nk), modId, mode));
+  return JSON.stringify(resolveRange(nk, logger, modId, mode, rangeFor(readConfig(nk), modId, mode)));
 }
 function stampRating(nk, logger, userId, add, modId, mode) {
   let stored;
@@ -10983,7 +11025,7 @@ function rpcCocktailRecipe(ctx, logger, nk, payload) {
 }
 
 // src/rating/rpc.ts
-var BOARD_PAGE = 50;
+var BOARD_PAGE2 = 50;
 var USER_ID_PATTERN3 = /^[0-9a-f-]{36}$/;
 var MODE_PATTERN = /^[A-Za-z0-9_:.-]{1,64}$/;
 function boardOf(payload) {
@@ -11024,7 +11066,7 @@ function rpcLeaderboardGet(ctx, logger, nk, payload) {
   const cursor = typeof input.cursor === "string" ? input.cursor : "";
   let page;
   try {
-    page = nk.leaderboardRecordsList(boardId(modId, mode, currentSeason(nk)), null, BOARD_PAGE, cursor, 0);
+    page = nk.leaderboardRecordsList(boardId(modId, mode, currentSeason(nk)), null, BOARD_PAGE2, cursor, 0);
   } catch (e) {
     return JSON.stringify({ entries: [], cursor: "" });
   }

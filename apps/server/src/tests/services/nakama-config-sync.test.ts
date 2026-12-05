@@ -47,7 +47,7 @@ describe('pushing config to Nakama', () => {
 			nakamaConfigOf({ ...config, rankedCocktail: { name: 'Sample', decks: ['b_red'] } }).rankedCocktail,
 		).toEqual({ name: 'Sample', decks: ['b_red'] })
 		expect(nakamaConfigOf({ ...config, season: 4 }).season).toBe(4)
-		const range = { floor: 1200, ceiling: null, floorMultiplier: 1, ceilingMultiplier: 1 }
+		const range = { floor: 1200, ceiling: null, floorMultiplier: 1, ceilingMultiplier: 1, floorTopN: 100 }
 		expect(nakamaConfigOf({ ...config, instantQueue: { 'M:standard': range } }).instantQueue).toEqual({
 			'M:standard': range,
 		})

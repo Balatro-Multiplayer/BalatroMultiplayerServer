@@ -16,7 +16,10 @@ const keyOf = (q: Pick<QueueRow, 'modId' | 'gameMode'>) =>
 
 // A queue whose ranges are on and have an edge.
 const isLive = (q: QueueRow) =>
-  q.range.enabled && (q.range.floor !== null || q.range.ceiling !== null)
+  q.range.enabled &&
+  (q.range.floor !== null ||
+    q.range.floorTopN !== null ||
+    q.range.ceiling !== null)
 
 // Open to admins and to the 'instaqueue' privilege, staff or not: the server
 // checks the same (webadmin/instant-queue.route.ts).
