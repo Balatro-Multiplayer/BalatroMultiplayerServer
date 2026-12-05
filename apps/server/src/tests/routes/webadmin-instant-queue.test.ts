@@ -29,6 +29,7 @@ const EMPTY = {
 	ceiling: null,
 	floorMultiplier: 1,
 	ceilingMultiplier: 1,
+	floorTopN: null,
 }
 
 function authAs(privileges: string[], playerId = 'iq-player') {
@@ -45,6 +46,7 @@ beforeEach(() => {
 	vi.mocked(queues.countInRange).mockResolvedValue({
 		floor: 100,
 		ceiling: null,
+		floorRating: null,
 	})
 	vi.mocked(queues.getInstantRange).mockResolvedValue(EMPTY)
 	vi.mocked(queues.listInstantQueues).mockResolvedValue([
@@ -94,7 +96,7 @@ describe('instant queue access', () => {
 				label: 'M standard',
 				range: EMPTY,
 				rated: 250,
-				counts: { floor: 100, ceiling: null },
+				counts: { floor: 100, ceiling: null, floorRating: null },
 			},
 		])
 	})
@@ -106,12 +108,31 @@ describe('instant queue access', () => {
 			)
 			.set('Authorization', authAs(['instaqueue']))
 		expect(res.status).toBe(200)
-		expect(queues.countInRange).toHaveBeenCalledWith(
-			'M',
-			'standard',
-			1200,
-			null,
-		)
+		expect(queues.countInRange).toHaveBeenCalledWith('M', 'standard', {
+			floor: 1200,
+			ceiling: null,
+			floorTopN: null,
+		})
+		await request(app)
+			.get(
+				'/api/webadmin/instant-queue/count?modId=M&gameMode=standard&floorTopN=100&ceiling=400',
+			)
+			.set('Authorization', authAs(['instaqueue']))
+		expect(queues.countInRange).toHaveBeenLastCalledWith('M', 'standard', {
+			floor: null,
+			ceiling: 400,
+			floorTopN: 100,
+		})
+		for (const floorTopN of ['0', '1001', '2.5'])
+			expect(
+				(
+					await request(app)
+						.get(
+							`/api/webadmin/instant-queue/count?modId=M&gameMode=standard&floorTopN=${floorTopN}`,
+						)
+						.set('Authorization', authAs(['instaqueue']))
+				).status,
+			).toBe(400)
 		const bad = await request(app)
 			.get(
 				'/api/webadmin/instant-queue/count?modId=M&gameMode=standard&floor=12.5',
@@ -143,6 +164,7 @@ describe('PUT /api/webadmin/instant-queue/:modId/:gameMode', () => {
 			ceiling: 400,
 			floorMultiplier: 1.5,
 			ceilingMultiplier: 1,
+			floorTopN: null,
 		}
 		expect(queues.setInstantRange).toHaveBeenCalledWith(
 			expect.anything(),

@@ -19,7 +19,10 @@ const RANGE = {
 	ceiling: 400,
 	floorMultiplier: 1.5,
 	ceilingMultiplier: 1,
+	floorTopN: null,
 }
+// What the mod is answered: the range without floorTopN.
+const { floorTopN: _topN, ...ANSWER } = RANGE
 
 describe('instantRangesOf', () => {
 	it('keeps valid ranges and drops invalid ones', () => {
@@ -66,7 +69,33 @@ describe('instantRangesOf', () => {
 				ceiling: null,
 				floorMultiplier: 1,
 				ceilingMultiplier: 1,
+				floorTopN: null,
 			},
+		})
+	})
+
+	it('keeps a top N floor, which wins over a rating floor', () => {
+		const top = (floorTopN: unknown, floor: unknown = null) => ({
+			floor,
+			ceiling: 400,
+			floorMultiplier: 1,
+			ceilingMultiplier: 1,
+			floorTopN,
+		})
+		expect(
+			instantRangesOf({
+				'M:top': top(100),
+				'M:both': top(100, 1500),
+				'M:alone': { ...top(1), ceiling: null },
+				'M:zero': top(0),
+				'M:many': top(1001),
+				'M:fraction': top(1.5),
+				'M:text': top('100'),
+			}),
+		).toEqual({
+			'M:top': top(100),
+			'M:both': top(100),
+			'M:alone': { ...top(1), ceiling: null },
 		})
 	})
 
@@ -114,8 +143,75 @@ describe('queue_ranges', () => {
 			nk as any,
 			mergeConfig(DEFAULT_CONFIG, { instantQueue: { 'M:standard': RANGE } }),
 		)
-		expect(call(nk, { modId: 'M', mode: 'standard' })).toEqual(RANGE)
-		expect(call(nk, { modId: 'M', mode: 'other' })).toEqual(NO_RANGE)
+		expect(call(nk, { modId: 'M', mode: 'standard' })).toEqual(ANSWER)
+		const { floorTopN: _none, ...noRange } = NO_RANGE
+		expect(call(nk, { modId: 'M', mode: 'other' })).toEqual(noRange)
+	})
+
+	// A board of the given scores, highest first, served in pages as Nakama does.
+	const withBoard = (scores: number[], board = 'M:standard:3') => {
+		const nk = fakeNk()
+		const asked: number[] = []
+		;(nk as any).leaderboardRecordsList = (id: string, _owners: unknown, limit: number, cursor: string) => {
+			if (id !== board) throw new Error('no board')
+			asked.push(limit)
+			const from = cursor ? Number(cursor) : 0
+			const records = scores.slice(from, from + limit).map((score) => ({ score }))
+			const next = from + limit < scores.length ? String(from + limit) : ''
+			return { records, nextCursor: next }
+		}
+		writeConfig(
+			nk as any,
+			mergeConfig(DEFAULT_CONFIG, {
+				season: 3,
+				instantQueue: { 'M:standard': { ...RANGE, floor: null, floorTopN: 2 } },
+			}),
+		)
+		return { nk, asked }
+	}
+	const topN = (nk: any, n: number, ceiling: number | null = 400) =>
+		writeConfig(
+			nk,
+			mergeConfig(DEFAULT_CONFIG, {
+				season: 3,
+				instantQueue: { 'M:standard': { ...RANGE, floor: null, ceiling, floorTopN: n } },
+			}),
+		)
+
+	it("answers a top N floor with the rating of the board's Nth player", () => {
+		const { nk } = withBoard([1900, 1650, 1500, 1200])
+		expect(call(nk, { modId: 'M', mode: 'standard' })).toEqual({ ...ANSWER, floor: 1650 })
+		topN(nk, 3)
+		expect(call(nk, { modId: 'M', mode: 'standard' }).floor).toBe(1500)
+	})
+
+	it('takes everyone on a board with fewer than N players', () => {
+		const { nk } = withBoard([1900, 1650.7])
+		topN(nk, 100)
+		expect(call(nk, { modId: 'M', mode: 'standard' }).floor).toBe(1650)
+	})
+
+	it('reads a large N in pages of 100', () => {
+		const scores = Array.from({ length: 250 }, (_, i) => 3000 - i)
+		const { nk, asked } = withBoard(scores)
+		topN(nk, 230)
+		expect(call(nk, { modId: 'M', mode: 'standard' }).floor).toBe(3000 - 229)
+		expect(asked).toEqual([100, 100, 30])
+	})
+
+	it('has no floor with an empty board or none at all', () => {
+		const { nk } = withBoard([])
+		expect(call(nk, { modId: 'M', mode: 'standard' }).floor).toBeNull()
+		const other = withBoard([1900], 'M:other:3').nk
+		expect(call(other, { modId: 'M', mode: 'standard' })).toEqual({ ...ANSWER, floor: null })
+	})
+
+	it('keeps a top N floor above the ceiling', () => {
+		const { nk } = withBoard([900, 400, 300])
+		topN(nk, 3)
+		expect(call(nk, { modId: 'M', mode: 'standard' }).floor).toBe(401)
+		topN(nk, 3, null)
+		expect(call(nk, { modId: 'M', mode: 'standard' }).floor).toBe(300)
 	})
 
 	it('needs a player and a queue', () => {

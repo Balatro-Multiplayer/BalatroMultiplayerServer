@@ -346,6 +346,7 @@ const NO_PLAYER_ID: { readonly [table: string]: readonly string[] } = {
 		'ceiling',
 		'floor_multiplier',
 		'ceiling_multiplier',
+		'floor_top_n',
 		'updated_at',
 	],
 	mod_versions: [

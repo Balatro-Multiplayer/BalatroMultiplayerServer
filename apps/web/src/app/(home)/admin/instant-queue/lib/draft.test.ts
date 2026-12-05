@@ -14,6 +14,7 @@ const EMPTY = {
   ceiling: null,
   floorMultiplier: 1,
   ceilingMultiplier: 1,
+  floorTopN: null,
 }
 
 describe('parseEdge', () => {
@@ -33,7 +34,9 @@ describe('rangeOf', () => {
     expect(
       rangeOf({
         enabled: true,
+        floorBy: 'rating',
         floor: '1200',
+        floorTopN: '100',
         ceiling: '400',
         floorMultiplier: '1.5',
         ceilingMultiplier: '1',
@@ -45,9 +48,27 @@ describe('rangeOf', () => {
         ceiling: 400,
         floorMultiplier: 1.5,
         ceilingMultiplier: 1,
+        floorTopN: null,
       },
     })
     expect(rangeOf(draftOf(EMPTY))).toEqual({ range: EMPTY })
+  })
+  test('reads a top N floor in place of the rating', () => {
+    const top = { ...EMPTY, floorTopN: 100 }
+    expect(draftOf(top).floorBy).toBe('top')
+    expect(rangeOf(draftOf(top))).toEqual({ range: top })
+    expect(
+      rangeOf({
+        ...draftOf(EMPTY),
+        floorBy: 'top',
+        floor: '1200',
+        floorTopN: '50',
+      })
+    ).toEqual({ range: { ...EMPTY, floorTopN: 50 } })
+    for (const floorTopN of ['0', '1001', '2.5', 'x'])
+      expect(
+        'error' in rangeOf({ ...draftOf(EMPTY), floorBy: 'top', floorTopN })
+      ).toBe(true)
   })
   test('names what is wrong', () => {
     const base = draftOf(EMPTY)
@@ -66,6 +87,10 @@ describe('changeCount', () => {
     expect(changeCount(EMPTY, { ...EMPTY, floor: 1200 })).toBe(1)
     expect(changeCount(EMPTY, { ...EMPTY, enabled: true })).toBe(1)
     expect(changeCount(EMPTY, { ...EMPTY, floorMultiplier: 2 })).toBe(0)
+    expect(changeCount(EMPTY, { ...EMPTY, floorTopN: 100 })).toBe(1)
+    expect(
+      changeCount(EMPTY, { ...EMPTY, floorTopN: 100, floorMultiplier: 2 })
+    ).toBe(2)
     expect(
       changeCount(EMPTY, {
         enabled: false,
@@ -73,6 +98,7 @@ describe('changeCount', () => {
         ceiling: 400,
         floorMultiplier: 2,
         ceilingMultiplier: 1,
+        floorTopN: null,
       })
     ).toBe(3)
   })
@@ -98,5 +124,17 @@ describe('countQuery', () => {
       countQuery('M', 'std', { ...base, floor: '1200', ceiling: '400' })
     ).toBe('modId=M&gameMode=std&floor=1200&ceiling=400')
     expect(countQuery('M', 'std', { ...base, floor: '12x' })).toBeNull()
+    expect(
+      countQuery('M', 'std', {
+        ...base,
+        floorBy: 'top',
+        floor: '1200',
+        floorTopN: '100',
+        ceiling: '400',
+      })
+    ).toBe('modId=M&gameMode=std&floorTopN=100&ceiling=400')
+    expect(
+      countQuery('M', 'std', { ...base, floorBy: 'top', floorTopN: '0' })
+    ).toBeNull()
   })
 })

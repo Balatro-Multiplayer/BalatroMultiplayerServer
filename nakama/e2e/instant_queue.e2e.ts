@@ -10,7 +10,7 @@
 // matchmaker a full pass (PASS_MS) to match, or not.
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { PASS_MS, TestClient, adminRpc, configure, sleep, testName } from './client'
-import { type Ranges, instantOpenAt, rankedTicket, rankedWindow } from './window'
+import { MODE, MOD_ID, type Ranges, instantOpenAt, rankedTicket, rankedWindow } from './window'
 
 const RANGES: Ranges = { floor: 1200, ceiling: 400, floorMultiplier: 1, ceilingMultiplier: 1 }
 
@@ -21,9 +21,9 @@ interface Player {
 
 let clients: TestClient[] = []
 
-async function player(label: string, rating: number): Promise<Player> {
+async function player(label: string, rating: number, season = 1): Promise<Player> {
 	const c = await new TestClient(testName(label)).connect()
-	await c.setRating(rating)
+	await c.setRating(rating, season)
 	clients.push(c)
 	return { c, rating }
 }
@@ -230,5 +230,47 @@ describe('a third player queues between them, closer to the lower player', () =>
 		expect(fits).toBe(true)
 		expect(await made[0].c.waitMatched(1000)).toEqual(idsOf(made[0], made[1]))
 		console.info(`at 210s with a third player: matched ${made.map((p) => p.rating).join(' and ')}`)
+	})
+})
+
+// The upper range as the top N players on the board: Nakama answers
+// queue_ranges with the rating of the Nth player as the floor, so the top N
+// queue into each other at once however far apart, and everyone below keeps
+// the normal window. Each test rates its players into a season of its own, so
+// the board holds only them.
+describe('top N players', () => {
+	const TOP_2 = { floor: null, ceiling: 400, floorMultiplier: 1, ceilingMultiplier: 1, floorTopN: 2 }
+	const rangesOf = (p: Player): Promise<Ranges> => p.c.rpc('queue_ranges', { modId: MOD_ID, mode: MODE })
+
+	it('the top two queue into each other at once, further apart than the window ever grows', async () => {
+		const season = 2
+		await configure(TOP_2, season)
+		const a = await player('TopA', 2100, season)
+		const b = await player('TopB', 1300, season)
+		await player('TopC', 900, season)
+		const ranges = await rangesOf(a)
+		expect(ranges).toEqual({ floor: 1300, ceiling: 400, floorMultiplier: 1, ceilingMultiplier: 1 })
+		// 800 apart: past the normal window's widest (SPREAD_CAP each side).
+		expect(canMatch(a, b, 10_000, null)).toBe(false)
+		await enter(a, ranges)
+		await enter(b, await rangesOf(b))
+		expect(await a.c.waitMatched(15_000)).toEqual(idsOf(a, b))
+		expect(await b.c.waitMatched(1000)).toEqual(idsOf(a, b))
+	})
+
+	it('a player outside the top N keeps the normal window, and the cut-off follows the board', async () => {
+		const season = 3
+		await configure(TOP_2, season)
+		const a = await player('CutA', 2100, season)
+		await player('CutB', 1300, season)
+		const c = await player('CutC', 900, season)
+		await enter(a, await rangesOf(a))
+		await enter(c, await rangesOf(c))
+		await sleep(PASS_MS * 2)
+		expect([matched(a), matched(c)]).toEqual([false, false])
+
+		// A new second best raises the cut-off: 1300 is no longer in the top two.
+		const d = await player('CutD', 1800, season)
+		expect((await rangesOf(d)).floor).toBe(1800)
 	})
 })

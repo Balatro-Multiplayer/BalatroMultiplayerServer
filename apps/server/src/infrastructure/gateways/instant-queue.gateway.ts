@@ -1,11 +1,12 @@
 import { BOARD_NAMES, type BoardMods, boardName } from '@bmp/types'
 import { and, asc, desc, eq, gte, isNull, lte, sql } from 'drizzle-orm'
 import {
-	EMPTY_RANGE,
 	type InstantRange,
-	isActive,
+	activeRanges,
+	defaultRange,
 	rangeKey,
 } from '../../features/instant-queue/ranges.js'
+import { PLACEMENT_GAMES } from '../../features/ratings/elo.js'
 import type { DbExecutor } from '../db/executor.js'
 import { db } from '../db/index.js'
 import {
@@ -36,6 +37,7 @@ function rangeOf(row: {
 	ceiling: number | null
 	floorMultiplier: number
 	ceilingMultiplier: number
+	floorTopN: number | null
 }): InstantRange {
 	return {
 		enabled: row.enabled,
@@ -43,20 +45,23 @@ function rangeOf(row: {
 		ceiling: row.ceiling,
 		floorMultiplier: row.floorMultiplier,
 		ceilingMultiplier: row.ceilingMultiplier,
+		floorTopN: row.floorTopN,
 	}
 }
 
-// Every range Nakama and the mod act on (on, with an edge), keyed as Nakama's config keys them.
+// Every range Nakama and the mod act on (on, with an edge), keyed as Nakama's
+// config keys them: the saved ones, and each ranked board's default.
 export async function loadInstantRanges(
 	exec: DbExecutor = db,
 ): Promise<Record<string, InstantRange>> {
 	const rows = await exec.select().from(instantQueueRanges)
-	const out: Record<string, InstantRange> = {}
-	for (const row of rows) {
-		const range = rangeOf(row)
-		if (isActive(range)) out[rangeKey(row.modId, row.gameMode)] = range
-	}
-	return out
+	return activeRanges(
+		rows.map((row) => ({
+			modId: row.modId,
+			gameMode: row.gameMode,
+			range: rangeOf(row),
+		})),
+	)
 }
 
 export interface InstantQueueRow {
@@ -105,7 +110,7 @@ export async function listInstantQueues(
 				modId,
 				gameMode,
 				label: labelOf(modId, gameMode),
-				range: { ...EMPTY_RANGE },
+				range: defaultRange(modId, gameMode),
 				rated: 0,
 			}
 			rows.set(key, r)
@@ -124,42 +129,75 @@ export interface RangeCounts {
 	// season; null for an edge that is not set.
 	floor: number | null
 	ceiling: number | null
+	// A top N floor as the rating it is today; null for a rating floor or none.
+	floorRating: number | null
+}
+
+export interface RangeEdges {
+	floor: number | null
+	ceiling: number | null
+	floorTopN: number | null
 }
 
 // How many players each edge takes in, from this season's stored ratings (the
-// decay a player's rating takes while idle is not applied).
+// decay a player's rating takes while idle is not applied). A top N floor is
+// first turned into a rating the way Nakama does it (matchmaking/
+// instant_queue.ts topNFloor): the Nth highest of the players past their
+// placement games (the leaderboard), the lowest of them when fewer, kept
+// above the ceiling.
 export async function countInRange(
 	modId: string,
 	gameMode: string,
-	floor: number | null,
-	ceiling: number | null,
+	edges: RangeEdges,
 	exec: DbExecutor = db,
 ): Promise<RangeCounts> {
 	const season = await ratingSeason(exec)
+	const queue = (s: number) =>
+		and(
+			eq(matchmakingRatings.modId, modId),
+			eq(matchmakingRatings.gameMode, gameMode),
+			eq(matchmakingRatings.season, s),
+		)
 	const count = async (edge: ReturnType<typeof gte>): Promise<number> => {
 		if (season === undefined) return 0
 		const [row] = await exec
 			.select({ n: sql<number>`count(*)::int` })
 			.from(matchmakingRatings)
-			.where(
-				and(
-					eq(matchmakingRatings.modId, modId),
-					eq(matchmakingRatings.gameMode, gameMode),
-					eq(matchmakingRatings.season, season),
-					edge,
-				),
-			)
+			.where(and(queue(season), edge))
 		return row?.n ?? 0
 	}
+	const topNRating = async (n: number): Promise<number | null> => {
+		if (season === undefined) return null
+		const top = await exec
+			.select({ rating: matchmakingRatings.rating })
+			.from(matchmakingRatings)
+			.where(
+				and(
+					queue(season),
+					gte(matchmakingRatings.gamesPlayed, PLACEMENT_GAMES),
+				),
+			)
+			.orderBy(desc(matchmakingRatings.rating))
+			.limit(n)
+		const last = top.at(-1)
+		if (!last) return null
+		return edges.ceiling !== null && last.rating <= edges.ceiling
+			? edges.ceiling + 1
+			: last.rating
+	}
+	const floorRating =
+		edges.floorTopN === null ? null : await topNRating(edges.floorTopN)
+	const floor = edges.floorTopN === null ? edges.floor : floorRating
 	return {
 		floor:
 			floor === null
 				? null
 				: await count(gte(matchmakingRatings.rating, floor)),
 		ceiling:
-			ceiling === null
+			edges.ceiling === null
 				? null
-				: await count(lte(matchmakingRatings.rating, ceiling)),
+				: await count(lte(matchmakingRatings.rating, edges.ceiling)),
+		floorRating,
 	}
 }
 
@@ -193,5 +231,5 @@ export async function getInstantRange(
 			),
 		)
 		.limit(1)
-	return row ? rangeOf(row) : { ...EMPTY_RANGE }
+	return row ? rangeOf(row) : defaultRange(modId, gameMode)
 }

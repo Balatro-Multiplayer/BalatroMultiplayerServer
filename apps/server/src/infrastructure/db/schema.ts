@@ -572,7 +572,7 @@ export const gracePeriods = pgTable('grace_periods', {
 // The instant queue ranges (features/instant-queue/ranges.ts): per ranked
 // queue, the floor and ceiling of the ratings that queue among each other at
 // once, with how long each waits before its range opens up. A row with both
-// edges empty is no range.
+// edges (and the top N) empty is no range.
 export const instantQueueRanges = pgTable(
 	'instant_queue_ranges',
 	{
@@ -584,6 +584,9 @@ export const instantQueueRanges = pgTable(
 		ceiling: integer('ceiling'),
 		floorMultiplier: real('floor_multiplier').notNull().default(1),
 		ceilingMultiplier: real('ceiling_multiplier').notNull().default(1),
+		// The floor as the top N players of the leaderboard instead of a
+		// rating (floor is then null).
+		floorTopN: integer('floor_top_n'),
 		updatedAt: timestamp('updated_at', { withTimezone: true })
 			.notNull()
 			.defaultNow(),

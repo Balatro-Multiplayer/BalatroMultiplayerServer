@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { parseRange, rangeKey } from './ranges.js'
+import {
+	DEFAULT_TOP_N,
+	EMPTY_RANGE,
+	activeRanges,
+	defaultRange,
+	parseRange,
+	rangeKey,
+} from './ranges.js'
 
 describe('parseRange', () => {
 	it('takes empty edges and a default multiplier of 1', () => {
@@ -11,6 +18,7 @@ describe('parseRange', () => {
 				ceiling: null,
 				floorMultiplier: 1,
 				ceilingMultiplier: 1,
+				floorTopN: null,
 			},
 		})
 	})
@@ -32,8 +40,22 @@ describe('parseRange', () => {
 				ceiling: 400,
 				floorMultiplier: 1.5,
 				ceilingMultiplier: 0.5,
+				floorTopN: null,
 			},
 		})
+	})
+
+	it('takes a top N floor in place of a rating floor', () => {
+		const parsed = parseRange({ floorTopN: 100, ceiling: 400 })
+		expect(parsed.ok && parsed.range).toMatchObject({
+			floor: null,
+			ceiling: 400,
+			floorTopN: 100,
+		})
+		expect(parseRange({ floorTopN: null }).ok).toBe(true)
+		expect(parseRange({ floor: 1200, floorTopN: 100 }).ok).toBe(false)
+		for (const floorTopN of [0, 1001, 1.5, '100'])
+			expect(parseRange({ floorTopN }).ok).toBe(false)
 	})
 
 	it('refuses an edge that is not a whole rating in range', () => {
@@ -69,5 +91,50 @@ describe('rangeKey', () => {
 		expect(rangeKey('MultiplayerPvP', 'standard')).toBe(
 			'MultiplayerPvP:standard',
 		)
+	})
+})
+
+describe('defaultRange', () => {
+	it('lets the top 100 of a ranked board queue among each other at once', () => {
+		expect(defaultRange('MultiplayerPvP', 'pvp_ranked_expanded')).toEqual({
+			...EMPTY_RANGE,
+			enabled: true,
+			floorTopN: DEFAULT_TOP_N,
+		})
+		expect(DEFAULT_TOP_N).toBe(100)
+	})
+
+	it('gives no range to a queue that is not a ranked board', () => {
+		expect(defaultRange('M', 'standard')).toEqual(EMPTY_RANGE)
+	})
+})
+
+describe('activeRanges', () => {
+	it('holds every ranked board at its default when nothing is saved', () => {
+		const all = activeRanges([])
+		expect(Object.keys(all)).toHaveLength(7)
+		expect(all['MultiplayerPvP:pvp_ranked_vanilla']?.floorTopN).toBe(100)
+		expect(all['MultiplayerSPDRN:spdrn_gold_stake_single']?.enabled).toBe(true)
+	})
+
+	it('lets a saved range replace the default, or turn it off', () => {
+		const rating = { ...EMPTY_RANGE, enabled: true, floor: 1200 }
+		const all = activeRanges([
+			{
+				modId: 'MultiplayerPvP',
+				gameMode: 'pvp_ranked_vanilla',
+				range: rating,
+			},
+			{
+				modId: 'MultiplayerPvP',
+				gameMode: 'pvp_ranked_expanded',
+				range: { ...EMPTY_RANGE, floorTopN: 100 },
+			},
+			{ modId: 'M', gameMode: 'standard', range: rating },
+		])
+		expect(all['MultiplayerPvP:pvp_ranked_vanilla']).toEqual(rating)
+		expect(all['MultiplayerPvP:pvp_ranked_expanded']).toBeUndefined()
+		expect(all['M:standard']).toEqual(rating)
+		expect(Object.keys(all)).toHaveLength(7)
 	})
 })
