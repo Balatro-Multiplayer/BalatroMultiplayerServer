@@ -7431,7 +7431,8 @@ var NO_RANGE = {
   ceilingMultiplier: 1
 };
 function rangeFor(config, modId, mode) {
-  return config.instantQueue[modId + ":" + mode] || NO_RANGE;
+  const bare = mode.replace(/^ranked:/, "");
+  return config.instantQueue[modId + ":ranked:" + bare] || config.instantQueue[modId + ":" + bare] || NO_RANGE;
 }
 function rpcQueueRanges(ctx, logger, nk, payload) {
   if (!ctx.userId)

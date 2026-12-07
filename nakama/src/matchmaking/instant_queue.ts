@@ -19,13 +19,20 @@ export const NO_RANGE: InstantRange = {
 	ceilingMultiplier: 1,
 }
 
-// The queue's range, or NO_RANGE.
+// The queue's range, or NO_RANGE. The mod asks with the bare board name (it
+// drops a 'ranked:' prefix, like the rating RPCs), but the website names a
+// queue by its rating board, 'ranked:mode', so both spellings are looked up.
 export function rangeFor(
 	config: ServerConfig,
 	modId: string,
 	mode: string,
 ): InstantRange {
-	return config.instantQueue[modId + ':' + mode] || NO_RANGE
+	const bare = mode.replace(/^ranked:/, '')
+	return (
+		config.instantQueue[modId + ':ranked:' + bare] ||
+		config.instantQueue[modId + ':' + bare] ||
+		NO_RANGE
+	)
 }
 
 // {modId, mode} -> {floor, ceiling, floorMultiplier, ceilingMultiplier}.
