@@ -33,8 +33,15 @@ export function createReplayLogService(deps: ReplayLogServiceDeps) {
 	async function viewerRole(
 		playerId: string | null,
 		logs: readonly { playerId: string }[],
+		asPlayer: boolean,
 	): Promise<ReplayViewerRole> {
-		if (playerId !== null && (await moderators.isModerator(playerId))) {
+		// A moderator who asks to view as a player is treated as a normal viewer,
+		// so they get exactly what a non-staff viewer would. Never more.
+		if (
+			!asPlayer &&
+			playerId !== null &&
+			(await moderators.isModerator(playerId))
+		) {
 			return 'moderator'
 		}
 		if (playerId !== null && logs.some((log) => log.playerId === playerId)) {
@@ -50,11 +57,12 @@ export function createReplayLogService(deps: ReplayLogServiceDeps) {
 	async function getReplay(
 		runId: string,
 		viewerPlayerId: string | null,
+		asPlayer = false,
 	): Promise<ReplayResponse> {
 		const result = await repository.getRunWithLogs(runId)
 		if (!result) throw new AppError('Run not found', 404)
 
-		const role = await viewerRole(viewerPlayerId, result.logs)
+		const role = await viewerRole(viewerPlayerId, result.logs, asPlayer)
 		if (role === 'public' && !result.logs.some((log) => log.sharedAt)) {
 			throw new AppError('Run not found', 404)
 		}
