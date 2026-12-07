@@ -3,6 +3,7 @@ import {
 	bigint,
 	boolean,
 	customType,
+	date,
 	doublePrecision,
 	index,
 	integer,
@@ -666,6 +667,25 @@ export const leaderboardCache = pgTable(
 	(t) => [
 		primaryKey({ columns: [t.modId, t.gameMode, t.season, t.rank] }),
 		index('lb_player_idx').on(t.modId, t.gameMode, t.season, t.playerId),
+	],
+)
+
+// Each player's place on each board, once a day, for the Leaderboards page's
+// "Last week" column (features/stats/rank-snapshot.job.ts). Kept 30 days.
+export const leaderboardRankSnapshots = pgTable(
+	'leaderboard_rank_snapshots',
+	{
+		season: integer('season').notNull(),
+		modId: varchar('mod_id', { length: 128 }).notNull(),
+		gameMode: varchar('game_mode', { length: 128 }).notNull(),
+		takenOn: date('taken_on').notNull(),
+		playerId: uuid('player_id').notNull(),
+		rank: integer('rank').notNull(),
+	},
+	(t) => [
+		primaryKey({
+			columns: [t.season, t.modId, t.gameMode, t.takenOn, t.playerId],
+		}),
 	],
 )
 

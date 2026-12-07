@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'bun:test'
-import { LEADERBOARD_CATEGORIES, seasonLabel } from './leaderboards'
+import {
+  LEADERBOARD_CATEGORIES,
+  placesMoved,
+  seasonLabel,
+  shortDay,
+  winRate,
+} from './leaderboards'
 
 const seasons = [
   { id: 1, name: 'Season 1' },
@@ -37,5 +43,35 @@ describe('LEADERBOARD_CATEGORIES secondary metric', () => {
 
   test('Speedrun boards keep Best Time', () => {
     expect(byId.speedrun?.metricLabel).toBe('Best Time')
+  })
+})
+
+describe('winRate', () => {
+  test('is wins over decided games', () => {
+    expect(winRate(3, 1)).toBe(0.75)
+    expect(winRate(9, 0)).toBe(1)
+  })
+
+  test('is null before any decided game', () => {
+    expect(winRate(0, 0)).toBeNull()
+  })
+})
+
+describe('placesMoved', () => {
+  test('counts places climbed as positive and places lost as negative', () => {
+    expect(placesMoved(6, 93)).toBe(87)
+    expect(placesMoved(9, 2)).toBe(-7)
+    expect(placesMoved(1, 1)).toBe(0)
+  })
+
+  test('is null for a player who was not on the board last week', () => {
+    expect(placesMoved(7, null)).toBeNull()
+  })
+})
+
+describe('shortDay', () => {
+  test('shows a snapshot day as day and month, whatever the local time zone', () => {
+    expect(shortDay('2026-11-26')).toBe('26 Nov')
+    expect(shortDay('2027-01-01')).toBe('1 Jan')
   })
 })
