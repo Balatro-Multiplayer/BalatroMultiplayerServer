@@ -244,6 +244,32 @@ export function QueueList({
         />
       </div>
 
+      <div
+        className='flex items-center gap-1.5 border-border border-b px-3 py-2 text-sm'
+        role='group'
+        aria-label='Sort order'
+      >
+        <span className='text-muted-foreground'>Sort</span>
+        {(
+          [
+            { sort: 'priority', label: 'Priority' },
+            { sort: 'age', label: 'Newest' },
+            { sort: 'oldest', label: 'Oldest' },
+          ] as const
+        ).map((option) => (
+          <Button
+            key={option.sort}
+            size='sm'
+            data-sort={option.sort}
+            aria-pressed={filters.sort === option.sort}
+            variant={filters.sort === option.sort ? 'default' : 'ghost'}
+            onClick={() => setFilters({ sort: option.sort, page: 1 })}
+          >
+            {option.label}
+          </Button>
+        ))}
+      </div>
+
       {automaticTab && (
         <DismissShown itemIds={items.map((i) => i.id)} />
       )}
