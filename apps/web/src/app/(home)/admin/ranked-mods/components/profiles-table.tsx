@@ -28,6 +28,7 @@ export function ProfilesTable({
         <TableRow>
           <TableHead>Name</TableHead>
           <TableHead>Slug</TableHead>
+          <TableHead>Mode</TableHead>
           <TableHead>Mods</TableHead>
           <TableHead>Description</TableHead>
           <TableHead />
@@ -38,6 +39,7 @@ export function ProfilesTable({
           <TableRow key={profile.id}>
             <TableCell className='font-medium'>{profile.name}</TableCell>
             <TableCell className='font-mono text-xs'>{profile.slug}</TableCell>
+            <TableCell className='capitalize'>{profile.mode}</TableCell>
             <TableCell>{profile.entries.length}</TableCell>
             <TableCell className='text-muted-foreground'>
               {profile.description ?? '-'}

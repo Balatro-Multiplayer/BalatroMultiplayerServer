@@ -575,6 +575,13 @@
       "when": 1795000700000,
       "tag": "0081_mod_pin_proxy_zip",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1795000800000,
+      "tag": "0082_mod_profile_mode",
+      "breakpoints": true
     }
   ]
 }
