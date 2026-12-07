@@ -245,6 +245,7 @@ export default function RankedModsPage() {
             name: profile.name,
             slug: profile.slug,
             description: profile.description ?? '',
+            mode: profile.mode,
           }
         : emptyProfileForm
     )
@@ -258,6 +259,7 @@ export default function RankedModsPage() {
         name: profileForm.name,
         slug: profileForm.slug,
         description: profileForm.description || null,
+        mode: profileForm.mode,
       })
       if (profileDialog.editing) {
         return apiFetchWithReason(
