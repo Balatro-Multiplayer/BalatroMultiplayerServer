@@ -7432,7 +7432,7 @@ var NO_RANGE = {
 };
 function rangeFor(config, modId, mode) {
   const bare = mode.replace(/^ranked:/, "");
-  return config.instantQueue[modId + ":" + bare] || config.instantQueue[modId + ":ranked:" + bare] || NO_RANGE;
+  return config.instantQueue[modId + ":ranked:" + bare] || config.instantQueue[modId + ":" + bare] || NO_RANGE;
 }
 function rpcQueueRanges(ctx, logger, nk, payload) {
   if (!ctx.userId)

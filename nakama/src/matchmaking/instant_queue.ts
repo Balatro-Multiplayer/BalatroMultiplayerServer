@@ -29,8 +29,8 @@ export function rangeFor(
 ): InstantRange {
 	const bare = mode.replace(/^ranked:/, '')
 	return (
-		config.instantQueue[modId + ':' + bare] ||
 		config.instantQueue[modId + ':ranked:' + bare] ||
+		config.instantQueue[modId + ':' + bare] ||
 		NO_RANGE
 	)
 }

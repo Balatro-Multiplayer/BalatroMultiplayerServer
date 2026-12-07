@@ -131,6 +131,18 @@ describe('queue_ranges', () => {
 		expect(call(nk, { modId: 'M', mode: 'other' })).toEqual(NO_RANGE)
 	})
 
+	it("prefers the 'ranked:' key when both spellings are set", () => {
+		const nk = fakeNk()
+		const OTHER = { ...RANGE, floor: RANGE.floor + 200 }
+		writeConfig(
+			nk as any,
+			mergeConfig(DEFAULT_CONFIG, {
+				instantQueue: { 'M:standard': OTHER, 'M:ranked:standard': RANGE },
+			}),
+		)
+		expect(call(nk, { modId: 'M', mode: 'standard' })).toEqual(RANGE)
+	})
+
 	it('needs a player and a queue', () => {
 		const nk = fakeNk()
 		expect(() =>
