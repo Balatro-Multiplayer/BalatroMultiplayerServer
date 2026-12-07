@@ -18,6 +18,9 @@ export interface IntegritySession {
 	// When the first check in the current run of missed checks found the
 	// player offline; cleared when a check is delivered.
 	offlineSince?: number
+	// Login/periodic challenges in a row that went unanswered. Reset by any
+	// answer; the Nth one is final (MAX_CONSECUTIVE_TIMEOUTS).
+	consecutiveTimeouts?: number
 	activeChallenge?: IntegrityChallenge
 	nextChallengeTimer?: ReturnType<typeof setTimeout>
 }

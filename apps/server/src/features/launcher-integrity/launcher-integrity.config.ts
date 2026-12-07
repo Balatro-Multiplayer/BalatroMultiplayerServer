@@ -42,3 +42,11 @@ export const OFFLINE_RETRY_MS = 30 * 1000
 // gone for practical purposes, and ending the session caps the retry timer
 // chain for a player who never returns. A new login starts a fresh session.
 export const MAX_OFFLINE_MS = 60 * 60 * 1000
+
+// Consecutive unanswered login/periodic challenges that make a timeout final.
+// The first miss is not held against the player: the server issues a fresh
+// challenge straight away (a lost answer, or a stalled client HTTP request,
+// is far more common than a launcher that is really gone). A second miss in a
+// row fails the player's integrity and cancels any Ranked queue they are in.
+// Any answer, right or wrong, resets the count.
+export const MAX_CONSECUTIVE_TIMEOUTS = 2
