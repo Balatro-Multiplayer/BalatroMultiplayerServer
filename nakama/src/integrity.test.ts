@@ -20,6 +20,7 @@ import { beforeMatchmakerAdd, refuseMatchedGroup } from './matchmaking/gate'
 import { NotifyCode } from './notify'
 import { fakeLogger, fakeNk, playerCtx, serverCtx, settingsFor } from './testing/fake_nk'
 import { reportVanilla } from './testing/reports'
+import { QUEUE_COLLECTION, recordKey } from './matchmaking/queue'
 
 const USER = '11111111-1111-1111-1111-111111111111'
 const ENV = { EXPRESS_INTERNAL_URL: 'http://api', EXPRESS_INTERNAL_KEY: 'k' }
@@ -73,9 +74,12 @@ describe('the ranked queue gate', () => {
 		writeIntegrity(nk as any, 'a', verdictRecord(true, true, 0))
 		const plan = { modId: 'M', rankedMode: 'std', gameMode: 'ranked:std', playerIds: ['a', 'b'], groups: [], teamPlan: null, requiredStanding: 'verified' as const }
 		expect(refuseMatchedGroup(nk as any, settingsFor(), fakeLogger, plan)).toBe(true)
+		// The verified player queues again; the unverified one is told, not left searching.
 		expect(nk.notifications.map((n) => [n.userId, n.code, n.content.requeue])).toEqual([
 			['a', NotifyCode.QUEUE_CANCELLED, true],
+			['b', NotifyCode.QUEUE_CANCELLED, false],
 		])
+		expect(nk.notifications[1].content).toMatchObject({ code: 'integrity_required', modId: 'M', mode: 'std' })
 		// Casual groups never need it.
 		expect(refuseMatchedGroup(nk as any, settingsFor(), fakeLogger, { ...plan, rankedMode: '', gameMode: 'casual' })).toBe(false)
 	})
@@ -116,6 +120,78 @@ describe('admin_integrity_set', () => {
 		expect(() => rpcAdminQueueCancel(playerCtx(USER), fakeLogger, nk as any, body)).toThrow()
 		expect(() => rpcAdminIntegritySet(serverCtx(), fakeLogger, nk as any, JSON.stringify({ userId: USER }))).toThrow()
 		expect(() => rpcAdminQueueCancel(serverCtx(), fakeLogger, nk as any, JSON.stringify({ userId: USER }))).toThrow()
+	})
+})
+
+describe('a verdict lost while queued', () => {
+	const SESSION = 'sess-1'
+	const queue = (nk: any, gameMode: string) =>
+		nk.storageWrite([
+			{
+				collection: QUEUE_COLLECTION,
+				key: recordKey('M', gameMode),
+				userId: USER,
+				value: { modId: 'M', gameMode, ticket: 't-' + gameMode, sessionId: SESSION, at: 0 },
+				permissionRead: 0,
+				permissionWrite: 0,
+			},
+		])
+	const online = () => fakeNk({ streamUserList: () => [{ sessionId: SESSION }] })
+	const setVerdict = (nk: any, verified: boolean, reason: string | null = verified ? null : 'wrong_response') =>
+		rpcAdminIntegritySet(serverCtx(), fakeLogger, nk, JSON.stringify({ userId: USER, verified, reason }))
+	const cancels = (nk: any) => nk.notifications.filter((n: any) => n.code === NotifyCode.QUEUE_CANCELLED)
+
+	it('cancels the ranked ticket and says why, so the player is not left searching', () => {
+		const nk = online()
+		reportVanilla(nk, USER)
+		writeConfig(nk as any, ENFORCED)
+		writeIntegrity(nk as any, USER, verdictRecord(true, false, Date.now()))
+		queue(nk, 'ranked:std')
+		setVerdict(nk, false)
+		expect(cancels(nk)).toHaveLength(1)
+		expect(cancels(nk)[0]).toMatchObject({
+			userId: USER,
+			content: { modId: 'M', mode: 'std', code: 'integrity_required', requeue: false },
+		})
+		// Their record is gone, as for any cancelled ticket.
+		expect(nk.storageRead([{ collection: QUEUE_COLLECTION, key: recordKey('M', 'ranked:std'), userId: USER }])).toHaveLength(0)
+	})
+
+	it('leaves a final timeout to the API, which cancels the queue with its own notice', () => {
+		const nk = online()
+		reportVanilla(nk, USER)
+		writeConfig(nk as any, ENFORCED)
+		writeIntegrity(nk as any, USER, verdictRecord(true, false, Date.now()))
+		queue(nk, 'ranked:std')
+		setVerdict(nk, false, 'timeout')
+		expect(cancels(nk)).toHaveLength(0)
+		expect(nk.storageRead([{ collection: QUEUE_COLLECTION, key: recordKey('M', 'ranked:std'), userId: USER }])).toHaveLength(1)
+	})
+
+	it('leaves casual tickets and verified players alone', () => {
+		const nk = online()
+		reportVanilla(nk, USER)
+		writeConfig(nk as any, ENFORCED)
+		queue(nk, 'standard')
+		setVerdict(nk, false)
+		expect(cancels(nk)).toHaveLength(0)
+		queue(nk, 'ranked:std')
+		setVerdict(nk, true)
+		expect(cancels(nk)).toHaveLength(0)
+	})
+
+	it('does nothing while integrity is not enforced, or when the session is gone', () => {
+		const nk = online()
+		reportVanilla(nk, USER)
+		queue(nk, 'ranked:std')
+		setVerdict(nk, false)
+		expect(cancels(nk)).toHaveLength(0)
+		const gone = fakeNk()
+		reportVanilla(gone, USER)
+		writeConfig(gone as any, ENFORCED)
+		queue(gone, 'ranked:std')
+		setVerdict(gone, false)
+		expect(cancels(gone)).toHaveLength(0)
 	})
 })
 

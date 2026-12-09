@@ -58,16 +58,19 @@ describe('refuseMatchedGroup', () => {
 		reportVanilla(nk, 'a', 'b')
 		expect(refuseMatchedGroup(nk as any, settingsFor(), fakeLogger, plan(['a', 'b']))).toBe(false)
 	})
-	it('refuses a group with a banned player and tells the others', () => {
+	it('refuses a group with a banned player, tells them why and tells the others to queue again', () => {
 		const nk = fakeNk()
 		reportVanilla(nk, 'a', 'b', 'c')
 		writeBans(nk as any, 'b', { queue: { banId: 'q', expiresAt: null, reason: '' } })
 		expect(refuseMatchedGroup(nk as any, settingsFor(), fakeLogger, plan(['a', 'b', 'c'], 'std'))).toBe(true)
 		expect(nk.notifications.map((n) => [n.userId, n.code])).toEqual([
 			['a', NotifyCode.QUEUE_CANCELLED],
+			['b', NotifyCode.QUEUE_CANCELLED],
 			['c', NotifyCode.QUEUE_CANCELLED],
 		])
 		expect(nk.notifications[0].content).toMatchObject({ modId: 'M', mode: 'std', requeue: true })
+		// The banned player's ticket went with the refused match: without this they'd keep "searching".
+		expect(nk.notifications[1].content).toMatchObject({ modId: 'M', mode: 'std', requeue: false, code: 'access_denied' })
 	})
 })
 

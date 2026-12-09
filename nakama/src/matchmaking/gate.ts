@@ -18,7 +18,7 @@ import { stampRating } from './instant_queue'
 import { blocksSoloQueue } from './group/refusal'
 import type { RefusedMember } from '../lobby/protocol'
 import type { MatchPlan } from './matched'
-import { isStandingRefusal, queueRefusalMessage, refusedMods, standingRefusal, type QueueRefusal } from './queue_refusal'
+import { queueRefusalMessage, refusedMods, standingRefusal, type QueueRefusal } from './queue_refusal'
 import { TICKET_QUERY_MESSAGES, ticketQueryRefusal } from './ticket_query'
 import { settingsOf, type ServerSettings } from '../server_kind'
 
@@ -139,7 +139,10 @@ export function requeueSolos(nk: nkruntime.Nakama, plan: MatchPlan, refused: Ref
 		if (grouped.indexOf(id) !== -1) continue
 		const own = refused.filter((r) => r.userId === id)[0]
 		if (own) {
-			if (isStandingRefusal(own.refusal) || own.refusal.code === VERSION_MISMATCH) cancelSoloQueue(nk, id, plan.modId, mode, own.refusal)
+			// Whatever the reason (standing, version, launcher verdict, a ban or switch), the
+			// refused match spent their ticket, so they are told: left silent, their client
+			// would show "Searching" for a ticket that no longer exists.
+			cancelSoloQueue(nk, id, plan.modId, mode, own.refusal)
 			continue
 		}
 		notify(nk, id, NotifyCode.QUEUE_CANCELLED, 'queue_cancelled', {

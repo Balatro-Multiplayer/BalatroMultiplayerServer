@@ -8,6 +8,7 @@
 
 import { pushToLobby } from './player/rpc'
 import { standingFor } from './standing/current'
+import { regateQueuedPlayer } from './standing/changed'
 import type { ServerConfig } from './config'
 import { callExpress } from './express'
 import { INVALID_ARGUMENT, UNAVAILABLE, runtimeError } from './errors'
@@ -177,6 +178,12 @@ export function rpcAdminIntegritySet(
 	})
 	// A verdict moves the standing; the lobby's snapshot follows.
 	pushToLobby(nk, userId, { standing: standingFor(nk, settingsOf(ctx), userId, Date.now()).standing })
+	// A player who just lost their verdict while queued for ranked can't be matched, and the
+	// API only cancels the queue itself after a final timeout (admin_queue_cancel, with its own
+	// notice): any other failed verdict would leave them "Searching", so tell them now.
+	if (!input.verified && optionalString(input.reason) !== 'timeout') {
+		regateQueuedPlayer(nk, settingsOf(ctx), userId, Date.now())
+	}
 	return JSON.stringify({})
 }
 
