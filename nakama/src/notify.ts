@@ -32,6 +32,17 @@ export const NotifyCode = {
 	// {text}: an Announcement, one chat line to every online player
 	// (announcement.ts). Transient; a client that does not know it ignores it.
 	ANNOUNCEMENT: 113,
+	// In-client tournaments (tournament/effects.ts). Transient: the client
+	// reads tournament_mine at login for anything it missed.
+	// {tournamentId, name, matchId, kind: 'open' | 'series' | 'reminder',
+	// deadline, minutesLeft, opponent: {id, name}}: ready up for a match.
+	TOURNAMENT_MATCH: 114,
+	// {tournamentId, name, matchId, code, game}: the lobby for your game is
+	// ready; join it by code.
+	TOURNAMENT_LOBBY: 115,
+	// {tournamentId, name, kind, matchId?}: something changed (check-in open,
+	// started, a result, a dispute, finished, ...); refresh the view.
+	TOURNAMENT_UPDATED: 116,
 }
 
 const CODES: number[] = Object.keys(NotifyCode).map((k) => (NotifyCode as { [k: string]: number })[k])
