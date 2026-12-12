@@ -43,13 +43,13 @@ export const EXPANDED: Ladder = {
 	modId: 'MultiplayerPvP',
 	gameMode: 'ranked:pvp_ranked_expanded',
 	minGames: 5,
-	// Fixed for the season. See the README for how these were picked.
+	// Fixed for the season: 200 points apart. See the README.
 	ratingRoles: [
 		{ role: 'stone', min: 0 },
-		{ role: 'steel', min: 675 },
-		{ role: 'gold', min: 750 },
+		{ role: 'steel', min: 500 },
+		{ role: 'gold', min: 700 },
 		{ role: 'lucky', min: 900 },
-		{ role: 'glass', min: 1050 },
+		{ role: 'glass', min: 1100 },
 	],
 	ratingRolesBySeason: {},
 	leaderboardRoles: [

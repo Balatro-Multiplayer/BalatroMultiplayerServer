@@ -16,11 +16,11 @@ One rating role plus at most one leaderboard role, like Botlatro:
 
 | Rating role | Rating | Leaderboard role | Place |
 | --- | --- | --- | --- |
-| Stone | below 675 | Foil | top 50 |
-| Steel | 675+ | Holographic | top 10 |
-| Gold | 750+ | Polychrome | top 3 |
+| Stone | below 500 | Foil | top 50 |
+| Steel | 500+ | Holographic | top 10 |
+| Gold | 700+ | Polychrome | top 3 |
 | Lucky | 900+ | Negative | #1 |
-| Glass | 1050+ | | |
+| Glass | 1100+ | | |
 
 - A member holds the narrowest leaderboard role their place fits: #1 has
   Negative, not also Polychrome, Holographic and Foil.
@@ -35,13 +35,9 @@ entry there with its own roles.
 
 ### How the cutoffs were picked
 
-Botlatro's cutoffs (Steel 530, Gold 620, Lucky 760, Glass 920) were for a 500
-start. 1.0 ratings start at 600 (5 placement games, then K=40, floor 100, decay
-only above 1200); the current median is about 633. Each cutoff gives roughly the
-same share of players each role had in Beta Season 7, measured on players with
-40+ games this season. Glass is a little high on purpose: today's #10 is 1212
-against 1378 last season while #100 already matches (969 vs 965), so the top is
-still filling in. Re-check near the season's end. Cutoffs stay fixed for the
+The rating roles sit 200 points apart: Steel 500, Gold 700, Lucky 900, Glass
+1100. 1.0 ratings start at 600 (5 placement games, then K=40, floor 100, decay
+only above 1200), so a new player lands in Steel. Cutoffs stay fixed for the
 season; when they change, copy the old ones into `ratingRolesBySeason` under the
 ending season's id so the fallback reads them.
 

@@ -16,21 +16,21 @@ const settled = (rating: number, rank: number | null = null) => ({
 describe('ratingRoleFor', () => {
 	it.each([
 		[100, 'stone'],
-		[674, 'stone'],
-		[675, 'steel'],
-		[749, 'steel'],
-		[750, 'gold'],
+		[499, 'stone'],
+		[500, 'steel'],
+		[699, 'steel'],
+		[700, 'gold'],
 		[899, 'gold'],
 		[900, 'lucky'],
-		[1049, 'lucky'],
-		[1050, 'glass'],
+		[1099, 'lucky'],
+		[1100, 'glass'],
 		[2000, 'glass'],
 	])('%i -> %s', (rating, role) => {
 		expect(ratingRoleFor(rating, EXPANDED.ratingRoles)).toBe(role)
 	})
 
 	it('is null below every cutoff', () => {
-		expect(ratingRoleFor(10, [{ role: 'steel', min: 675 }])).toBeNull()
+		expect(ratingRoleFor(10, [{ role: 'steel', min: 500 }])).toBeNull()
 	})
 })
 
