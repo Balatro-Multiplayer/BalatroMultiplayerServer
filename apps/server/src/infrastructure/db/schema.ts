@@ -1260,6 +1260,13 @@ export const modPinProxySwitches = pgTable(
 	],
 )
 
+// Whether profiles made from a preset start as Custom (Casual) or Ranked.
+export const modProfileModeEnum = pgEnum('mod_profile_mode', [
+	'custom',
+	'ranked',
+])
+export type ModProfileMode = (typeof modProfileModeEnum.enumValues)[number]
+
 // Named mod presets the launcher offers (GET /api/mods/profiles). Admins edit
 // them on /admin/ranked-mods (PUT/POST/DELETE /api/webadmin/mods/profiles).
 export const modProfiles = pgTable('mod_profiles', {
@@ -1267,6 +1274,7 @@ export const modProfiles = pgTable('mod_profiles', {
 	name: varchar('name', { length: 128 }).notNull(),
 	slug: varchar('slug', { length: 128 }).notNull().unique(),
 	description: text('description'),
+	mode: modProfileModeEnum('mode').notNull().default('custom'),
 	createdBy: uuid('created_by').references(() => players.id),
 	createdAt: timestamp('created_at', { withTimezone: true })
 		.notNull()

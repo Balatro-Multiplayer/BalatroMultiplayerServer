@@ -20,7 +20,7 @@ export const isItemType = (value: unknown): value is ItemType =>
 
 export type ItemStatus = 'open' | 'resolved'
 export type StatusFilter = ItemStatus | 'all'
-export type QueueSort = 'priority' | 'age'
+export type QueueSort = 'priority' | 'age' | 'oldest'
 export type StaffRole = 'moderator' | 'admin'
 export type LobbyKind = 'ranked' | 'casual' | 'private' | 'none'
 

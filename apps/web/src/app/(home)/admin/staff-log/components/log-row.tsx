@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { cn } from '@/lib/utils'
-import { STAFF_ACTION_LABELS, type Tone, toneOf } from '../lib/action-labels'
+import { actionTextOf, type Tone, toneOf } from '../lib/action-labels'
 import {
   agoOf,
   clockOf,
@@ -55,7 +55,7 @@ export function LogRow({ entry, now }: { entry: StaffLogEntry; now: Date }) {
             TONES[toneOf(entry.action)]
           )}
         >
-          {STAFF_ACTION_LABELS[entry.action] ?? entry.action}
+          {actionTextOf(entry.action, entry.detail)}
         </span>
       </div>
       <div className='min-w-0 break-words'>

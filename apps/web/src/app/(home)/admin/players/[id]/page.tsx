@@ -22,6 +22,7 @@ import { MatchesTab, ReportsTab } from '../components/list-tabs'
 import { type BarStart, PlayerActionBar } from '../components/player-action-bar'
 import { SideColumn } from '../components/side-column'
 import { InstantQueueAccessCard } from '../components/instant-queue-access-card'
+import { OtherPrivilegesCard } from '../components/other-privileges-card'
 import { StaffRoleCard } from '../components/staff-role-card'
 import type { LiftTarget, PlayerAction } from '../lib/player-bar'
 import {
@@ -227,6 +228,13 @@ function PlayerPageView() {
           )}
           {isAdmin && (
             <InstantQueueAccessCard
+              key={player.privileges.join(',')}
+              playerId={id}
+              privileges={player.privileges}
+            />
+          )}
+          {isAdmin && (
+            <OtherPrivilegesCard
               key={player.privileges.join(',')}
               playerId={id}
               privileges={player.privileges}

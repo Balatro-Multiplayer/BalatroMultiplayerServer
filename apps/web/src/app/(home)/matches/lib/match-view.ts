@@ -46,3 +46,23 @@ export function matchLink(origin: string, runId: string): string {
 export function legacyMatchPath(id: number | string): string {
   return `/matches/legacy/${id}`
 }
+
+/** The URL value that selects the player view for staff. */
+export const VIEW_AS_PLAYER = 'player'
+
+export function isViewAsPlayer(view: string | null): boolean {
+  return view === VIEW_AS_PLAYER
+}
+
+/** The match page URL with the player view switched on or off. */
+export function withViewAsPlayer(
+  pathname: string,
+  search: string,
+  on: boolean
+): string {
+  const params = new URLSearchParams(search)
+  if (on) params.set('view', VIEW_AS_PLAYER)
+  else params.delete('view')
+  const query = params.toString()
+  return query ? `${pathname}?${query}` : pathname
+}

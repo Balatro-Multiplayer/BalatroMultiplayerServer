@@ -190,6 +190,8 @@ export function formToBody(
 // The admin list (GET /webadmin/mods/profiles) is the same shape.
 export type ModProfileVersionMode = 'exact' | 'latest' | 'latestRanked'
 
+export type ModProfileMode = 'custom' | 'ranked'
+
 export interface ModProfileEntry {
   id: number
   profileId: string
@@ -206,6 +208,7 @@ export interface ModProfile {
   name: string
   slug: string
   description: string | null
+  mode: ModProfileMode
   entries: ModProfileEntry[]
 }
 
@@ -213,10 +216,12 @@ export interface ProfileForm {
   name: string
   slug: string
   description: string
+  mode: ModProfileMode
 }
 
 export const emptyProfileForm: ProfileForm = {
   name: '',
   slug: '',
   description: '',
+  mode: 'custom',
 }

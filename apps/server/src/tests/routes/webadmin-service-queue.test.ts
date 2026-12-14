@@ -150,6 +150,25 @@ describe('GET /api/webadmin/service-queue', () => {
 	})
 })
 
+describe('GET /api/webadmin/service-queue sort', () => {
+	it.each([
+		['age', 'age'],
+		['oldest', 'oldest'],
+		['priority', 'priority'],
+		['nonsense', 'priority'],
+		[undefined, 'priority'],
+	])('sort=%s lists as %s', async (query, expected) => {
+		const token = authAs('moderator', 'mod-1')
+		vi.mocked(serviceQueueGateway.listServiceQueueItems).mockResolvedValue({ items: [], total: 0 })
+		await request(app)
+			.get(`/api/webadmin/service-queue${query ? `?sort=${query}` : ''}`)
+			.set('Authorization', token)
+		expect(serviceQueueGateway.listServiceQueueItems).toHaveBeenLastCalledWith(
+			expect.objectContaining({ sort: expected }),
+		)
+	})
+})
+
 describe('GET /api/webadmin/service-queue/:id', () => {
 	it('returns 404 for an unknown id', async () => {
 		const token = authAs('moderator', 'mod-2')

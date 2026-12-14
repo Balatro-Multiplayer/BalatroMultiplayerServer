@@ -131,7 +131,8 @@ export async function rescoreSubject(playerId: string, exec: DbExecutor = db): P
 // Reading
 // ---------------------------------------------------------------------------
 
-export type QueueSort = 'priority' | 'age'
+// 'age' is newest first, 'oldest' is oldest first.
+export type QueueSort = 'priority' | 'age' | 'oldest'
 export type QueueStatusFilter = 'open' | 'resolved' | 'all'
 
 export interface ListFilters {
@@ -233,7 +234,9 @@ export async function listServiceQueueItems(opts: ListFilters): Promise<{ items:
 					// Items players made come first, then the rest by priority.
 					sql`CASE WHEN ${inArray(serviceQueueItems.itemType, [...PLAYER_MADE_TYPES])} THEN 0 ELSE 1 END`,
 					sql`${serviceQueueItems.priority} DESC NULLS LAST`, asc(serviceQueueItems.createdAt)]
-			: [desc(serviceQueueItems.createdAt)]
+			: opts.sort === 'oldest'
+				? [asc(serviceQueueItems.createdAt), asc(serviceQueueItems.id)]
+				: [desc(serviceQueueItems.createdAt), desc(serviceQueueItems.id)]
 	const rows = await db
 		.select({ item: serviceQueueItems, subjectName: players.steamName, subjectId: players.id, subjectNakama: players.nakamaUserId })
 		.from(serviceQueueItems)

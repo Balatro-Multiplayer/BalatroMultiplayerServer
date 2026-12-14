@@ -36,6 +36,7 @@ import {
 import type { ModIndexEntryInput } from '../../features/mods/thunderstore-mod-index.service.js'
 import { db } from '../db/index.js'
 import {
+	type ModProfileMode,
 	type ModProfileVersionMode,
 	modProfileEntries,
 	modProfiles,
@@ -304,6 +305,8 @@ export interface ModProfileFields {
 	name: string
 	slug: string
 	description: string | null
+	// Omitted on update = keep the current mode; on create = the DB default.
+	mode?: ModProfileMode
 }
 
 export type SaveProfileResult =

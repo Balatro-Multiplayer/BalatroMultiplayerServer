@@ -147,5 +147,6 @@ export interface PlayerLogEntry {
   action: string
   itemId: number | null
   reason: string
+  detail?: unknown
   at: string
 }

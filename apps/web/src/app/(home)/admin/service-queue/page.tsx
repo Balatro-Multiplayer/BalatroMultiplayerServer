@@ -37,6 +37,11 @@ import { ITEM_TYPES } from './lib/types'
 // The queue's state lives in the URL, so a link opens the same view.
 const urlState = {
   type: parseAsStringLiteral(ITEM_TYPES),
+  // 'age' is newest first, 'oldest' the reverse; either applies inside
+  // whichever tab is chosen.
+  sort: parseAsStringLiteral(['priority', 'age', 'oldest'] as const).withDefault(
+    'priority'
+  ),
   subject: parseAsString.withDefault(''),
   page: parseAsInteger.withDefault(1),
   automatic: parseAsBoolean.withDefault(false),
@@ -111,7 +116,7 @@ function ServiceQueue() {
           : ('main' as const),
       itemType: url.automatic ? null : url.type,
       status: 'open' as const,
-      sort: 'priority' as const,
+      sort: url.sort,
       subject: url.subject,
       claimedByMe: false,
       olderThanHours: 0,
@@ -130,6 +135,7 @@ function ServiceQueue() {
       setCursor(0)
       void setUrl({
         ...('itemType' in patch ? { type: patch.itemType } : {}),
+        ...(patch.sort !== undefined ? { sort: patch.sort } : {}),
         ...(patch.page !== undefined ? { page: patch.page } : {}),
       })
     },

@@ -248,7 +248,7 @@ describe('launcher-integrity.service', () => {
 			)
 		})
 
-		it('unverifies on an unanswered (timed-out) login challenge without disconnecting', async () => {
+		it('unverifies on two unanswered login challenges in a row, and cancels the queue', async () => {
 			vi.useFakeTimers()
 			const sendChallenge = makeSendChallenge()
 			const repository = makeMockRepository()
@@ -257,8 +257,15 @@ describe('launcher-integrity.service', () => {
 				repository,
 			})
 			service.setChallengeStrategy(makeFakeStrategy())
+			const onFailed = vi.fn()
+			service.onRankedReadinessFailed(onFailed)
 
 			await service.handleClientConnected('player1')
+			await vi.advanceTimersByTimeAsync(LOGIN_CHALLENGE_TIMEOUT_MS + 100)
+			// First miss: not held against the player yet.
+			expect(repository.insertEvent).not.toHaveBeenCalled()
+			expect(onFailed).not.toHaveBeenCalled()
+
 			await vi.advanceTimersByTimeAsync(LOGIN_CHALLENGE_TIMEOUT_MS + 100)
 
 			expect(service.isLauncherVerified('player1')).toBe(false)
@@ -267,6 +274,62 @@ describe('launcher-integrity.service', () => {
 				'login',
 				'timeout',
 			)
+			expect(sendChallenge).toHaveBeenCalledWith(
+				'player1',
+				expect.objectContaining({
+					type: 'failed',
+					reason: 'timeout',
+					message: expect.stringContaining('removed from the Ranked queue'),
+				}),
+			)
+			expect(onFailed).toHaveBeenCalledWith('player1', 'verification_timeout')
+		})
+
+		it('issues a fresh challenge after the first unanswered one', async () => {
+			vi.useFakeTimers()
+			const sendChallenge = makeSendChallenge()
+			const service = createLauncherIntegrityService({
+				sendChallenge,
+				repository: makeMockRepository(),
+			})
+			service.setChallengeStrategy(makeFakeStrategy())
+
+			await service.handleClientConnected('player1')
+			await vi.advanceTimersByTimeAsync(LOGIN_CHALLENGE_TIMEOUT_MS + 100)
+
+			const issued = sendChallenge.mock.calls.filter(
+				([, payload]) => payload.type === 'issued',
+			)
+			expect(issued).toHaveLength(2)
+			expect(issued[1][1].challengeId).not.toBe(issued[0][1].challengeId)
+		})
+
+		it('does not fail a player who answers the re-issued challenge', async () => {
+			vi.useFakeTimers()
+			const sendChallenge = makeSendChallenge()
+			const repository = makeMockRepository()
+			const service = createLauncherIntegrityService({
+				sendChallenge,
+				repository,
+			})
+			service.setChallengeStrategy(makeFakeStrategy())
+			const onFailed = vi.fn()
+			service.onRankedReadinessFailed(onFailed)
+
+			await service.handleClientConnected('player1')
+			await vi.advanceTimersByTimeAsync(LOGIN_CHALLENGE_TIMEOUT_MS + 100)
+			const issued = sendChallenge.mock.calls.filter(
+				([, payload]) => payload.type === 'issued',
+			)
+			await service.handleChallengeResponse('player1', {
+				challengeId: issued[1][1].challengeId,
+				response: 'anything',
+			})
+			await vi.advanceTimersByTimeAsync(LOGIN_CHALLENGE_TIMEOUT_MS + 100)
+
+			expect(service.isLauncherVerified('player1')).toBe(true)
+			expect(repository.insertEvent).not.toHaveBeenCalled()
+			expect(onFailed).not.toHaveBeenCalled()
 		})
 	})
 

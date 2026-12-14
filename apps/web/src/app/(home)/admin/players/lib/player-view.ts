@@ -10,6 +10,7 @@ import type {
   PlayerLogEntry,
   PlayerPage,
 } from './types'
+import { actionTextOf } from '../../staff-log/lib/action-labels'
 
 export type HistoryEntry =
   | { kind: 'ban'; key: string; at: string; ban: PageBan }
@@ -156,7 +157,7 @@ export function lastActionsOf(
     .map((e) => ({
       id: e.id,
       at: e.at,
-      text: ACTION_TEXT[e.action] ?? e.action.replaceAll('_', ' '),
+      text: actionTextOf(e.action, e.detail, ACTION_TEXT),
       note: e.reason,
       by: e.staffName ?? 'unknown',
     }))

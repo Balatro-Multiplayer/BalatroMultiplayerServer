@@ -1,6 +1,8 @@
 import { Router } from 'express'
 import {
+	type ModProfileMode,
 	type ModProfileVersionMode,
+	modProfileModeEnum,
 	modProfileVersionModeEnum,
 } from '../../infrastructure/db/schema.js'
 import { loadConfigFromDb } from '../../infrastructure/gateways/config.gateway.js'
@@ -108,7 +110,7 @@ router.get('/mods/profiles', async (_req, res, next) => {
 const PROFILE_SLUG = /^[a-z0-9][a-z0-9-]{0,127}$/
 
 function readProfileFields(body: Record<string, unknown>): ModProfileFields {
-	const { name, slug, description } = body
+	const { name, slug, description, mode } = body
 	if (typeof name !== 'string' || !name.trim())
 		throw new AppError('name is required', 400)
 	if (typeof slug !== 'string' || !PROFILE_SLUG.test(slug))
@@ -118,10 +120,19 @@ function readProfileFields(body: Record<string, unknown>): ModProfileFields {
 		)
 	if (description !== undefined && description !== null && typeof description !== 'string')
 		throw new AppError('description must be a string or null', 400)
+	if (
+		mode !== undefined &&
+		!modProfileModeEnum.enumValues.includes(mode as ModProfileMode)
+	)
+		throw new AppError(
+			`mode must be one of: ${modProfileModeEnum.enumValues.join(', ')}`,
+			400,
+		)
 	return {
 		name: name.trim(),
 		slug,
 		description: description?.trim() || null,
+		...(mode !== undefined && { mode: mode as ModProfileMode }),
 	}
 }
 

@@ -154,6 +154,42 @@ describe('replay-log.service', () => {
 			).toBe(true)
 		})
 
+		it('treats a moderator who played as a participant when asPlayer is set', async () => {
+			const repository = makeMockRepository()
+			vi.mocked(repository.getRunWithLogs).mockResolvedValue({
+				run,
+				logs: [log('mod', null), log('p2', null)],
+			})
+			vi.mocked(repository.getDisplayNames).mockResolvedValue(names)
+			const service = createReplayLogService({
+				repository,
+				moderators: moderatorIds('mod'),
+			})
+
+			const result = await service.getReplay('run-1', 'mod', true)
+
+			expect(result.viewer).toEqual({ role: 'participant', playerId: 'mod' })
+		})
+
+		it('gives a moderator who did not play the public view when asPlayer is set', async () => {
+			const { service } = setup({ p1: null, p2: null })
+
+			await expect(service.getReplay('run-1', 'mod', true)).rejects.toThrow(
+				'Run not found',
+			)
+		})
+
+		it('hides unshared sides and anti-cheat fields from a moderator viewing as a player', async () => {
+			const { service } = setup({ p1: new Date(), p2: null })
+
+			const result = await service.getReplay('run-1', 'mod', true)
+
+			expect(result.viewer.role).toBe('public')
+			expect(result.run.lobbyCode).toBeNull()
+			expect(result.logs.map((l) => l.hidden)).toEqual([false, true])
+			expect(result.logs.every((l) => l.carbonHash === null)).toBe(true)
+		})
+
 		it('answers 404 to a public viewer when no side is shared', async () => {
 			const { service } = setup({ p1: null, p2: null })
 

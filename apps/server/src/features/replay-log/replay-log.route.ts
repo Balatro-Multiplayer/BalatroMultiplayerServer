@@ -39,6 +39,7 @@ export function createReplayLogRouter(service: ReplayLogService): Router {
 				await service.getReplay(
 					String(req.params.runId),
 					req.player?.playerId ?? null,
+					req.query.asPlayer === '1',
 				),
 			)
 		} catch (err) {

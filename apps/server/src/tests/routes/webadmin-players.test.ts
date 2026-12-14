@@ -101,6 +101,29 @@ describe('PATCH /api/webadmin/players/:id/privileges', () => {
 		)
 	})
 
+	it('logs a grant and a removal of a custom privilege with its name', async () => {
+		const token = authAsAdmin('admin-13', 'Admin13')
+		vi.mocked(playerGateway.findPlayerById).mockResolvedValue({ privileges: ['admin', 'bean'] } as any)
+		;(db as any).update = vi.fn().mockReturnValue({
+			set: vi.fn().mockReturnValue({
+				where: vi.fn().mockReturnValue({
+					returning: vi.fn().mockResolvedValue([{ id: 'target-10', privileges: ['admin', 'staff'] }]),
+				}),
+			}),
+		})
+		vi.mocked(recordStaffAction).mockClear()
+		const res = await request(app)
+			.patch('/api/webadmin/players/target-10/privileges')
+			.set('Authorization', token)
+			.send({ privileges: ['admin', 'staff'], reason: 'swapped badge' })
+		expect(res.status).toBe(200)
+		const calls = vi.mocked(recordStaffAction).mock.calls.map(([, e]) => [e.action, e.detail])
+		expect(calls).toEqual([
+			['role_grant', { role: 'staff' }],
+			['role_remove', { role: 'bean' }],
+		])
+	})
+
 	it('logs a role removal, and refuses a change with no reason', async () => {
 		const token = authAsAdmin('admin-12', 'Admin12')
 		vi.mocked(playerGateway.findPlayerById).mockResolvedValue({ privileges: ['admin', 'moderator'] } as any)
