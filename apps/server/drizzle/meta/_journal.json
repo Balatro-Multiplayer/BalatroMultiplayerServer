@@ -582,6 +582,13 @@
       "when": 1795000800000,
       "tag": "0082_mod_profile_mode",
       "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1795000900000,
+      "tag": "0083_mmr_updated_idx",
+      "breakpoints": true
     }
   ]
 }
