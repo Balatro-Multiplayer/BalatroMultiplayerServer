@@ -36,6 +36,17 @@ export interface Ladder {
 	ratingRolesBySeason: Record<number, RatingRole[]>
 	/** A member holds at most one: the smallest `top` their place fits in. */
 	leaderboardRoles: LeaderboardRole[]
+	/** A role for every linked member who plays this board at all (rank-logic.ts). */
+	playedRole?: PlayedRole
+}
+
+export interface PlayedRole {
+	role: string
+	/**
+	 * For this many days after a season starts, a game last season also
+	 * counts, so the role doesn't drop for everyone at rollover.
+	 */
+	graceDays: number
 }
 
 export const EXPANDED: Ladder = {
@@ -58,6 +69,8 @@ export const EXPANDED: Ladder = {
 		{ role: 'holographic', top: 10 },
 		{ role: 'foil', top: 50 },
 	],
+	// "Ranked Gamer": 1+ game this season, or last season in a season's first week.
+	playedRole: { role: 'ranked_gamer', graceDays: 7 },
 }
 
 export const LADDERS: Ladder[] = [EXPANDED]
@@ -70,6 +83,7 @@ export function managedRoleNames(ladders: Ladder[]): string[] {
 		for (const r of ladder.leaderboardRoles) names.add(r.role)
 		for (const set of Object.values(ladder.ratingRolesBySeason))
 			for (const r of set) names.add(r.role)
+		if (ladder.playedRole) names.add(ladder.playedRole.role)
 	}
 	return [...names]
 }

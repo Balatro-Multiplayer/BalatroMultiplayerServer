@@ -43,6 +43,8 @@ export interface SweepOptions {
 	log?: (line: string) => void
 	/** Discord id -> player id of linked members, kept up to date by each pass. */
 	links?: Map<string, string>
+	/** The clock for the played role's grace days (tests). */
+	now?: () => Date
 }
 
 export interface SweepSummary {
@@ -114,7 +116,13 @@ async function loadStandings(
 			// A season rolled over between two requests: start the pass again later.
 			if (seasons && seasons.current !== answer.season)
 				throw new Error('season changed during the sweep')
-			seasons = { current: answer.season, previous: answer.previousSeason }
+			seasons = {
+				current: answer.season,
+				previous: answer.previousSeason,
+				currentStartedAt: answer.seasonStartedAt
+					? new Date(answer.seasonStartedAt)
+					: null,
+			}
 			rankOf ??= new Map(answer.top.map((playerId, i) => [playerId, i + 1]))
 			for (const [id, standing] of Object.entries(answer.players))
 				players.set(id, withRank(standing, rankOf))
@@ -188,6 +196,7 @@ async function syncMembers(
 	// rebuilds them, dropping members who left.
 	if (everyone) opts.links?.clear()
 
+	const now = opts.now?.() ?? new Date()
 	const linkedIds = new Set<string>()
 	const plans: PlannedChange[] = []
 	for (const member of members) {
@@ -200,7 +209,7 @@ async function syncMembers(
 				linkedIds.add(member.id)
 				opts.links?.set(member.id, standing.playerId)
 			}
-			for (const role of rolesForLadder(ladder, standing, board.seasons))
+			for (const role of rolesForLadder(ladder, standing, board.seasons, now))
 				wanted.push(opts.roleIds[role])
 		}
 		if (!linkedIds.has(member.id)) opts.links?.delete(member.id)

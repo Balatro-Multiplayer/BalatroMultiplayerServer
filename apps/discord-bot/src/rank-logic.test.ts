@@ -8,6 +8,8 @@ import {
 } from './rank-logic.js'
 
 const seasons = { current: 3, previous: 2 }
+// The rating and leaderboard rules alone, without the played role.
+const RATED: Ladder = { ...EXPANDED, playedRole: undefined }
 const settled = (rating: number, rank: number | null = null) => ({
 	current: { gamesPlayed: 40, rating, rank },
 	previous: null,
@@ -52,20 +54,18 @@ describe('leaderboardRoleFor', () => {
 
 describe('rolesForLadder', () => {
 	it('gives an unlinked member nothing', () => {
-		expect(rolesForLadder(EXPANDED, undefined, seasons)).toEqual([])
+		expect(rolesForLadder(RATED, undefined, seasons)).toEqual([])
 	})
 
 	it('gives #1 one rating role and only Negative', () => {
-		expect(rolesForLadder(EXPANDED, settled(1400, 1), seasons)).toEqual([
+		expect(rolesForLadder(RATED, settled(1400, 1), seasons)).toEqual([
 			'glass',
 			'negative',
 		])
 	})
 
 	it('gives a rating role alone outside the top 50', () => {
-		expect(rolesForLadder(EXPANDED, settled(760, 300), seasons)).toEqual([
-			'gold',
-		])
+		expect(rolesForLadder(RATED, settled(760, 300), seasons)).toEqual(['gold'])
 	})
 
 	it('waits for 5 games this season', () => {
@@ -77,8 +77,8 @@ describe('rolesForLadder', () => {
 			current: { gamesPlayed: 5, rating: 800, rank: null },
 			previous: null,
 		}
-		expect(rolesForLadder(EXPANDED, four, seasons)).toEqual([])
-		expect(rolesForLadder(EXPANDED, five, seasons)).toEqual(['gold'])
+		expect(rolesForLadder(RATED, four, seasons)).toEqual([])
+		expect(rolesForLadder(RATED, five, seasons)).toEqual(['gold'])
 	})
 
 	it("keeps last season's rating role until 5 games this season", () => {
@@ -87,10 +87,10 @@ describe('rolesForLadder', () => {
 			previous: { gamesPlayed: 30, rating: 950 },
 		}
 		// No leaderboard role from the fallback: those follow the current board.
-		expect(rolesForLadder(EXPANDED, standing, seasons)).toEqual(['lucky'])
+		expect(rolesForLadder(RATED, standing, seasons)).toEqual(['lucky'])
 		expect(
 			rolesForLadder(
-				EXPANDED,
+				RATED,
 				{ current: null, previous: standing.previous },
 				seasons,
 			),
@@ -99,7 +99,7 @@ describe('rolesForLadder', () => {
 
 	it("reads last season's rating on last season's cutoffs", () => {
 		const ladder: Ladder = {
-			...EXPANDED,
+			...RATED,
 			ratingRolesBySeason: {
 				2: [
 					{ role: 'stone', min: 0 },
@@ -119,7 +119,7 @@ describe('rolesForLadder', () => {
 			current: { gamesPlayed: 1, rating: 700, rank: null },
 			previous: { gamesPlayed: 4, rating: 900 },
 		}
-		expect(rolesForLadder(EXPANDED, standing, seasons)).toEqual([])
+		expect(rolesForLadder(RATED, standing, seasons)).toEqual([])
 	})
 
 	it('gives nothing from previous data in the first season', () => {
@@ -128,8 +128,75 @@ describe('rolesForLadder', () => {
 			previous: { gamesPlayed: 30, rating: 900 },
 		}
 		expect(
-			rolesForLadder(EXPANDED, standing, { current: 1, previous: null }),
+			rolesForLadder(RATED, standing, { current: 1, previous: null }),
 		).toEqual([])
+	})
+})
+
+describe('Ranked Gamer (the played role)', () => {
+	const started = new Date('2026-12-01T00:00:00Z')
+	const withStart = { current: 3, previous: 2, currentStartedAt: started }
+	const day = (n: number) => new Date(started.getTime() + n * 86_400_000)
+	const lastSeasonOnly = {
+		current: null,
+		previous: { gamesPlayed: 1, rating: 600 },
+	}
+
+	it('comes with one game this season, before placement', () => {
+		const one = {
+			current: { gamesPlayed: 1, rating: 600, rank: null },
+			previous: null,
+		}
+		expect(rolesForLadder(EXPANDED, one, withStart, day(30))).toEqual([
+			'ranked_gamer',
+		])
+	})
+
+	it('comes on top of the rating and leaderboard roles', () => {
+		expect(
+			rolesForLadder(EXPANDED, settled(1400, 1), withStart, day(30)),
+		).toEqual(['glass', 'negative', 'ranked_gamer'])
+	})
+
+	it('needs a game: a linked member with none gets nothing', () => {
+		const none = {
+			current: { gamesPlayed: 0, rating: 600, rank: null },
+			previous: { gamesPlayed: 0, rating: 600 },
+		}
+		expect(rolesForLadder(EXPANDED, none, withStart, day(1))).toEqual([])
+	})
+
+	it('counts last season while this season is under 7 days old', () => {
+		expect(rolesForLadder(EXPANDED, lastSeasonOnly, withStart, day(0))).toEqual(
+			['ranked_gamer'],
+		)
+		expect(
+			rolesForLadder(EXPANDED, lastSeasonOnly, withStart, day(6.99)),
+		).toEqual(['ranked_gamer'])
+	})
+
+	it('drops last season at 7 days', () => {
+		expect(rolesForLadder(EXPANDED, lastSeasonOnly, withStart, day(7))).toEqual(
+			[],
+		)
+	})
+
+	it('gives no grace when the season start is unknown or there was no last season', () => {
+		expect(rolesForLadder(EXPANDED, lastSeasonOnly, seasons, day(1))).toEqual(
+			[],
+		)
+		expect(
+			rolesForLadder(
+				EXPANDED,
+				lastSeasonOnly,
+				{ current: 1, previous: null, currentStartedAt: started },
+				day(1),
+			),
+		).toEqual([])
+	})
+
+	it('never goes to an unlinked member', () => {
+		expect(rolesForLadder(EXPANDED, undefined, withStart, day(1))).toEqual([])
 	})
 })
 

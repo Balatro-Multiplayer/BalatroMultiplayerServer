@@ -145,6 +145,51 @@ describe('runSweep', () => {
 		})
 	})
 
+	it("gives Ranked Gamer from the API's season start, last season counting for 7 days", async () => {
+		const members = [
+			{ id: 'new', name: 'new', roleIds: [] },
+			{ id: 'old', name: 'old', roleIds: ['r-ranked_gamer'] },
+		]
+		const fetchStandings: FetchStandings = async () => ({
+			season: 3,
+			previousSeason: 2,
+			seasonStartedAt: '2026-12-01T00:00:00.000Z',
+			players: {
+				// One game this season, not placed yet.
+				new: {
+					playerId: 'p-new',
+					current: { gamesPlayed: 1, rating: 600 },
+					previous: null,
+				},
+				// Played last season only.
+				old: {
+					playerId: 'p-old',
+					current: null,
+					previous: { gamesPlayed: 3, rating: 600 },
+				},
+			},
+			top: [],
+		})
+		const sweep = (now: string) => {
+			const { guild, calls } = fakeGuild(members)
+			return runSweep({
+				...base,
+				roleIds: { ...roleIds, ranked_gamer: 'r-ranked_gamer' },
+				guild,
+				dryRun: false,
+				fetchStandings,
+				now: () => new Date(now),
+			}).then(() => calls)
+		}
+		// Day 3: both hold it.
+		expect(await sweep('2026-12-04T00:00:00Z')).toEqual(['+new:r-ranked_gamer'])
+		// Day 8: last season no longer counts.
+		expect((await sweep('2026-12-09T00:00:00Z')).sort()).toEqual([
+			'+new:r-ranked_gamer',
+			'-old:r-ranked_gamer',
+		])
+	})
+
 	it('changes nothing when the standings request fails', async () => {
 		const { guild, calls } = fakeGuild([
 			{ id: 'alice', name: 'alice', roleIds: ['r-gold'] },

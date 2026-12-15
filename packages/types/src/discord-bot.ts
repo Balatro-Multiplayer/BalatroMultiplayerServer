@@ -34,6 +34,12 @@ export interface DiscordBotStandingsRequest {
 export interface DiscordBotStandingsAnswer {
 	season: number
 	previousSeason: number | null
+	/**
+	 * When the current season started (ISO time). Optional so a bot and an
+	 * API from different deploys still talk; without it the bot gives no
+	 * last-season grace for its played role.
+	 */
+	seasonStartedAt?: string
 	/** Keyed by Discord id. A missing id has no linked player. */
 	players: Record<string, DiscordBotMember>
 	/**

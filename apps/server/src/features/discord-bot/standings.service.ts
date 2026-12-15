@@ -24,7 +24,8 @@ export const CHANGES_OVERLAP_MS = 2 * 60_000
 
 export interface StandingsDeps {
 	hashDiscordId(discordId: string): string
-	currentSeasonId(): Promise<number | null>
+	/** The active season, or null between seasons. */
+	currentSeason(): Promise<{ id: number; startedAt: Date } | null>
 	previousSeasonId(seasonId: number): Promise<number | null>
 	playerIdsByDiscordIdHash(hashes: string[]): Promise<Map<string, string>>
 	/**
@@ -39,8 +40,8 @@ export interface StandingsDeps {
 export class NoActiveSeasonError extends Error {}
 
 export function createStandingsService(deps: StandingsDeps) {
-	async function currentSeason(): Promise<number> {
-		const season = await deps.currentSeasonId()
+	async function activeSeason(): Promise<{ id: number; startedAt: Date }> {
+		const season = await deps.currentSeason()
 		if (season === null) throw new NoActiveSeasonError('No active season')
 		return season
 	}
@@ -49,7 +50,8 @@ export function createStandingsService(deps: StandingsDeps) {
 		async standings(
 			req: DiscordBotStandingsRequest,
 		): Promise<DiscordBotStandingsAnswer> {
-			const season = await currentSeason()
+			const active = await activeSeason()
+			const season = active.id
 			const previousSeason = await deps.previousSeasonId(season)
 
 			const hashOf = new Map(
@@ -91,7 +93,13 @@ export function createStandingsService(deps: StandingsDeps) {
 					current: current.get(playerId) ?? null,
 					previous: previous.get(playerId) ?? null,
 				}
-			return { season, previousSeason, players, top }
+			return {
+				season,
+				previousSeason,
+				seasonStartedAt: active.startedAt.toISOString(),
+				players,
+				top,
+			}
 		},
 
 		async changes(
@@ -102,7 +110,7 @@ export function createStandingsService(deps: StandingsDeps) {
 			// DB's clock_timestamp() stamps: one host, one clock
 			// (docker-compose.yml runs both).
 			const cursor = new Date(deps.now().getTime() - CHANGES_OVERLAP_MS)
-			const season = await currentSeason()
+			const season = (await activeSeason()).id
 			const board = {
 				modId: req.modId,
 				gameMode: req.gameMode,

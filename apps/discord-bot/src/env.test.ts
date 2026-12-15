@@ -12,6 +12,7 @@ const ROLES = [
 	'POLYCHROME',
 	'HOLOGRAPHIC',
 	'FOIL',
+	'RANKED_GAMER',
 ]
 
 function fullEnv(): NodeJS.ProcessEnv {

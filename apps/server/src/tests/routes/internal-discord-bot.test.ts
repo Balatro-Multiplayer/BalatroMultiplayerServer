@@ -183,7 +183,10 @@ describe('standings service', () => {
 	function deps(over: Partial<StandingsDeps> = {}): StandingsDeps {
 		return {
 			hashDiscordId: hashProviderId,
-			currentSeasonId: async () => 2,
+			currentSeason: async () => ({
+				id: 2,
+				startedAt: new Date('2026-11-01T00:00:00.000Z'),
+			}),
 			previousSeasonId: async () => 1,
 			// Alice and Bob linked Discord, Carol did not.
 			playerIdsByDiscordIdHash: async (hashes) =>
@@ -226,6 +229,8 @@ describe('standings service', () => {
 		expect(answer).toEqual({
 			season: 2,
 			previousSeason: 1,
+			// For the bot's played-role grace days.
+			seasonStartedAt: '2026-11-01T00:00:00.000Z',
 			players: {
 				[ALICE]: {
 					playerId: 'p-alice',
@@ -305,7 +310,7 @@ describe('standings service', () => {
 
 	it('throws without an active season', async () => {
 		const service = createStandingsService(
-			deps({ currentSeasonId: async () => null }),
+			deps({ currentSeason: async () => null }),
 		)
 		await expect(
 			service.standings({ ...BOARD, topN: 0, discordIds: [] }),
