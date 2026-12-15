@@ -21,6 +21,12 @@ export interface DiscordBotMember {
 	current: DiscordBotRating | null
 	/** Last season's final row on the same board; null = no games then. */
 	previous: DiscordBotRating | null
+	/**
+	 * Games on every ranked board (any mod, any `ranked:` mode), this season
+	 * and last; 0 = none. Optional so a bot and an API from different deploys
+	 * still talk.
+	 */
+	rankedGames?: { current: number; previous: number }
 }
 
 export interface DiscordBotStandingsRequest {
@@ -34,6 +40,12 @@ export interface DiscordBotStandingsRequest {
 export interface DiscordBotStandingsAnswer {
 	season: number
 	previousSeason: number | null
+	/**
+	 * When the current season started (ISO time). Optional so a bot and an
+	 * API from different deploys still talk; without it the bot gives no
+	 * last-season grace for its played role.
+	 */
+	seasonStartedAt?: string
 	/** Keyed by Discord id. A missing id has no linked player. */
 	players: Record<string, DiscordBotMember>
 	/**

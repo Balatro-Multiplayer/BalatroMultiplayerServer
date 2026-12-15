@@ -25,7 +25,16 @@ One rating role plus at most one leaderboard role, like Botlatro:
 - A member holds the narrowest leaderboard role their place fits: #1 has
   Negative, not also Polychrome, Holographic and Foil.
 - Places are the public leaderboard's (`/api/stats/leaderboard`, same query).
-- No role until 5 games this season (the board's placement games).
+- No rating or leaderboard role until 5 games this season (the board's
+  placement games).
+- **Ranked Gamer** comes with any ranked game this season on any board (every
+  PvP and Speedrun ranked mode, not only Expanded), before placement too. In
+  a season's first 7 days, a game last season also counts, so the role
+  doesn't drop for everyone at rollover. It goes on top of the other roles,
+  and like them only to linked members. The API sums `games_played` over
+  every `ranked:` board (`rankedGames` in the standings answer).
+- Per-match updates poll the Expanded board only, so a first game on another
+  board shows up at the next sweep (10 minutes at most).
 - After a season ends, a member keeps last season's rating role (on last
   season's cutoffs) until they play 5 games in the new one. Leaderboard roles
   always follow the current board.
@@ -130,6 +139,7 @@ Safety:
 | `DISCORD_BOT_API_KEY` | yes | Shared with the API (`apps/server/.env`). |
 | `DISCORD_ROLE_STONE` … `_GLASS` | yes | Rating role ids. |
 | `DISCORD_ROLE_FOIL`, `_HOLOGRAPHIC`, `_POLYCHROME`, `_NEGATIVE` | yes | Leaderboard role ids. |
+| `DISCORD_ROLE_RANKED_GAMER` | yes | Ranked Gamer role id. |
 | `SYNC_INTERVAL_MINUTES` | no | Default 10, at most 1440 (a day). |
 | `MATCH_POLL_SECONDS` | no | Default 30, from 5 to 3600. `0` turns per-match updates off. |
 | `DRY_RUN` | no | Default on. `false` or `0` applies changes. |

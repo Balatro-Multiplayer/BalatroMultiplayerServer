@@ -20,7 +20,7 @@ export const MAX_TOP_N = 200
 function defaultStandingsService(): StandingsService {
 	return createStandingsService({
 		hashDiscordId: hashProviderId,
-		currentSeasonId: async () => (await getCurrentSeason())?.id ?? null,
+		currentSeason: async () => (await getCurrentSeason()) ?? null,
 		previousSeasonId: standingsGateway.previousSeasonId,
 		playerIdsByDiscordIdHash: standingsGateway.playerIdsByDiscordIdHash,
 		inBoardSnapshot: standingsGateway.inBoardSnapshot,

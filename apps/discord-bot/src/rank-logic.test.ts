@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { EXPANDED, type Ladder } from './ladders.js'
+import { EXPANDED, type Ladder, RANKED_GAMER } from './ladders.js'
 import {
+	earnsPlayedRole,
 	leaderboardRoleFor,
 	planRoleChanges,
 	ratingRoleFor,
@@ -130,6 +131,47 @@ describe('rolesForLadder', () => {
 		expect(
 			rolesForLadder(EXPANDED, standing, { current: 1, previous: null }),
 		).toEqual([])
+	})
+})
+
+describe('earnsPlayedRole (Ranked Gamer)', () => {
+	const started = new Date('2026-12-01T00:00:00Z')
+	const withStart = { current: 3, previous: 2, currentStartedAt: started }
+	const day = (n: number) => new Date(started.getTime() + n * 86_400_000)
+	const earns = (
+		current: number,
+		previous: number,
+		at: Date,
+		on: typeof withStart | typeof seasons = withStart,
+	) => earnsPlayedRole(RANKED_GAMER, { current, previous }, on, at)
+
+	it('comes with one ranked game this season, on any board, before placement', () => {
+		expect(earns(1, 0, day(30))).toBe(true)
+	})
+
+	it('needs a game: none this season or last means no role', () => {
+		expect(earns(0, 0, day(1))).toBe(false)
+	})
+
+	it('counts last season while this season is under 7 days old', () => {
+		expect(earns(0, 3, day(0))).toBe(true)
+		expect(earns(0, 3, day(6.99))).toBe(true)
+	})
+
+	it('drops last season at 7 days', () => {
+		expect(earns(0, 3, day(7))).toBe(false)
+	})
+
+	it('gives no grace when the season start is unknown or there was no last season', () => {
+		expect(earns(0, 3, day(1), seasons)).toBe(false)
+		expect(
+			earnsPlayedRole(
+				RANKED_GAMER,
+				{ current: 0, previous: 3 },
+				{ current: 1, previous: null, currentStartedAt: started },
+				day(1),
+			),
+		).toBe(false)
 	})
 })
 

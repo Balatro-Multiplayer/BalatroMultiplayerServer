@@ -38,6 +38,14 @@ export interface BoardReads {
 	): Promise<Map<string, DiscordBotRating>>
 	/** Player ids of the public board's first `n` places, in order. */
 	topPlayerIds(board: BoardSeason, n: number): Promise<string[]>
+	/**
+	 * Each player's games summed over every ranked board (any mod, any
+	 * `ranked:` mode) in one season. No row = no ranked games.
+	 */
+	rankedGames(
+		seasonId: number,
+		playerIds: string[],
+	): Promise<Map<string, number>>
 	/** Rows on the board written after `since` (mmr_updated_idx). */
 	playersChangedSince(
 		board: BoardSeason,
@@ -66,6 +74,23 @@ function boardReads(tx: DbTransaction): BoardReads {
 					gamesPlayed: Number(r.games_played),
 					rating: Number(r.rating),
 				})
+			}
+			return byPlayer
+		},
+
+		async rankedGames(seasonId, playerIds) {
+			if (playerIds.length === 0) return new Map()
+			const res = await tx.execute(sql`
+				SELECT r.player_id, SUM(r.games_played) AS games
+				FROM matchmaking_ratings r
+				WHERE r.season = ${seasonId} AND r.game_mode LIKE 'ranked:%'
+				  AND ${inArray(sql`r.player_id`, playerIds)}
+				GROUP BY r.player_id
+			`)
+			const byPlayer = new Map<string, number>()
+			for (const row of res.rows) {
+				const r = row as { player_id: string; games: number | string }
+				byPlayer.set(r.player_id, Number(r.games))
 			}
 			return byPlayer
 		},

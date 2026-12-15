@@ -1,9 +1,11 @@
 import type { DiscordBotMember } from '@bmp/types'
-import { type Ladder, topNeeded } from './ladders.js'
+import { type Ladder, type PlayedRole, topNeeded } from './ladders.js'
 import {
 	type MemberStanding,
+	type RankedGames,
 	type RoleChanges,
 	type Seasons,
+	earnsPlayedRole,
 	planRoleChanges,
 	rolesForLadder,
 } from './rank-logic.js'
@@ -33,6 +35,8 @@ export interface SweepOptions {
 	guild: GuildPort
 	fetchStandings: FetchStandings
 	ladders: Ladder[]
+	/** The role for anyone who plays ranked at all ("Ranked Gamer"); none if unset. */
+	playedRole?: PlayedRole | null
 	/** Role name -> Discord role id, for every managed role. */
 	roleIds: Record<string, string>
 	dryRun: boolean
@@ -43,6 +47,8 @@ export interface SweepOptions {
 	log?: (line: string) => void
 	/** Discord id -> player id of linked members, kept up to date by each pass. */
 	links?: Map<string, string>
+	/** The clock for the played role's grace days (tests). */
+	now?: () => Date
 }
 
 export interface SweepSummary {
@@ -58,8 +64,14 @@ export interface SweepSummary {
 	durationMs: number
 }
 
-/** A linked member's standing with their place, and who they are linked to. */
-type LinkedMember = MemberStanding & { playerId: string }
+/**
+ * A linked member's standing with their place, who they are linked to, and
+ * their ranked games on every board (null from an API without them).
+ */
+type LinkedMember = MemberStanding & {
+	playerId: string
+	rankedGames: RankedGames | null
+}
 
 interface PlannedChange extends RoleChanges {
 	member: GuildMemberInfo
@@ -114,7 +126,13 @@ async function loadStandings(
 			// A season rolled over between two requests: start the pass again later.
 			if (seasons && seasons.current !== answer.season)
 				throw new Error('season changed during the sweep')
-			seasons = { current: answer.season, previous: answer.previousSeason }
+			seasons = {
+				current: answer.season,
+				previous: answer.previousSeason,
+				currentStartedAt: answer.seasonStartedAt
+					? new Date(answer.seasonStartedAt)
+					: null,
+			}
 			rankOf ??= new Map(answer.top.map((playerId, i) => [playerId, i + 1]))
 			for (const [id, standing] of Object.entries(answer.players))
 				players.set(id, withRank(standing, rankOf))
@@ -139,6 +157,7 @@ function withRank(
 			rank: rankOf.get(member.playerId) ?? null,
 		},
 		previous: member.previous,
+		rankedGames: member.rankedGames ?? null,
 	}
 }
 
@@ -188,10 +207,13 @@ async function syncMembers(
 	// rebuilds them, dropping members who left.
 	if (everyone) opts.links?.clear()
 
+	const now = opts.now?.() ?? new Date()
 	const linkedIds = new Set<string>()
 	const plans: PlannedChange[] = []
 	for (const member of members) {
 		const wanted: string[] = []
+		// Any ladder's answer carries the same ranked games and seasons.
+		let played: { games: RankedGames; seasons: Seasons } | null = null
 		for (const ladder of opts.ladders) {
 			const board = standings.get(ladder)
 			if (!board) continue
@@ -199,10 +221,24 @@ async function syncMembers(
 			if (standing) {
 				linkedIds.add(member.id)
 				opts.links?.set(member.id, standing.playerId)
+				played ??= {
+					// An older API: this board's games stand in for all boards.
+					games: standing.rankedGames ?? {
+						current: standing.current?.gamesPlayed ?? 0,
+						previous: standing.previous?.gamesPlayed ?? 0,
+					},
+					seasons: board.seasons,
+				}
 			}
 			for (const role of rolesForLadder(ladder, standing, board.seasons))
 				wanted.push(opts.roleIds[role])
 		}
+		if (
+			opts.playedRole &&
+			played &&
+			earnsPlayedRole(opts.playedRole, played.games, played.seasons, now)
+		)
+			wanted.push(opts.roleIds[opts.playedRole.role])
 		if (!linkedIds.has(member.id)) opts.links?.delete(member.id)
 		const changes = planRoleChanges(member.roleIds, wanted, managed)
 		if (changes.add.length || changes.remove.length)

@@ -38,6 +38,16 @@ export interface Ladder {
 	leaderboardRoles: LeaderboardRole[]
 }
 
+/** A role for every linked member who plays ranked at all, on any board (rank-logic.ts). */
+export interface PlayedRole {
+	role: string
+	/**
+	 * For this many days after a season starts, a game last season also
+	 * counts, so the role doesn't drop for everyone at rollover.
+	 */
+	graceDays: number
+}
+
 export const EXPANDED: Ladder = {
 	name: 'Expanded',
 	modId: 'MultiplayerPvP',
@@ -62,8 +72,14 @@ export const EXPANDED: Ladder = {
 
 export const LADDERS: Ladder[] = [EXPANDED]
 
-/** Every role name the ladders use, each once. */
-export function managedRoleNames(ladders: Ladder[]): string[] {
+/** "Ranked Gamer": 1+ ranked game on any board this season, or last season in a season's first week. */
+export const RANKED_GAMER: PlayedRole = { role: 'ranked_gamer', graceDays: 7 }
+
+/** Every role name the ladders and the played role use, each once. */
+export function managedRoleNames(
+	ladders: Ladder[],
+	playedRole: PlayedRole | null,
+): string[] {
 	const names = new Set<string>()
 	for (const ladder of ladders) {
 		for (const r of ladder.ratingRoles) names.add(r.role)
@@ -71,6 +87,7 @@ export function managedRoleNames(ladders: Ladder[]): string[] {
 		for (const set of Object.values(ladder.ratingRolesBySeason))
 			for (const r of set) names.add(r.role)
 	}
+	if (playedRole) names.add(playedRole.role)
 	return [...names]
 }
 

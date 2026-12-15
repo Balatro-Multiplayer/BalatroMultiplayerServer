@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { EXPANDED } from './ladders.js'
+import { EXPANDED, RANKED_GAMER } from './ladders.js'
 import type { MemberStanding } from './rank-logic.js'
 import type { FetchStandings } from './standings-client.js'
 import {
@@ -143,6 +143,116 @@ describe('runSweep', () => {
 			rolesAdded: 1,
 			rolesRemoved: 1,
 		})
+	})
+
+	it('gives Ranked Gamer for ranked games on any board, last season counting for 7 days', async () => {
+		const members = [
+			{ id: 'new', name: 'new', roleIds: [] },
+			{ id: 'other', name: 'other', roleIds: [] },
+			{ id: 'old', name: 'old', roleIds: ['r-ranked_gamer'] },
+			{ id: 'none', name: 'none', roleIds: ['r-ranked_gamer'] },
+		]
+		const fetchStandings: FetchStandings = async () => ({
+			season: 3,
+			previousSeason: 2,
+			seasonStartedAt: '2026-12-01T00:00:00.000Z',
+			players: {
+				// One Expanded game this season, not placed yet.
+				new: {
+					playerId: 'p-new',
+					current: { gamesPlayed: 1, rating: 600 },
+					previous: null,
+					rankedGames: { current: 1, previous: 0 },
+				},
+				// No Expanded row at all: plays only other ranked boards.
+				other: {
+					playerId: 'p-other',
+					current: null,
+					previous: null,
+					rankedGames: { current: 4, previous: 0 },
+				},
+				// Played ranked last season only.
+				old: {
+					playerId: 'p-old',
+					current: null,
+					previous: null,
+					rankedGames: { current: 0, previous: 3 },
+				},
+				// Linked, but never played ranked.
+				none: {
+					playerId: 'p-none',
+					current: null,
+					previous: null,
+					rankedGames: { current: 0, previous: 0 },
+				},
+			},
+			top: [],
+		})
+		const sweep = async (now: string) => {
+			const { guild, calls } = fakeGuild(members)
+			await runSweep({
+				...base,
+				playedRole: RANKED_GAMER,
+				roleIds: { ...roleIds, ranked_gamer: 'r-ranked_gamer' },
+				guild,
+				dryRun: false,
+				fetchStandings,
+				now: () => new Date(now),
+			})
+			return calls.sort()
+		}
+		// Day 3: last season still counts.
+		expect(await sweep('2026-12-04T00:00:00Z')).toEqual([
+			'+new:r-ranked_gamer',
+			'+other:r-ranked_gamer',
+			'-none:r-ranked_gamer',
+		])
+		// Day 8: it no longer does.
+		expect(await sweep('2026-12-09T00:00:00Z')).toEqual([
+			'+new:r-ranked_gamer',
+			'+other:r-ranked_gamer',
+			'-none:r-ranked_gamer',
+			'-old:r-ranked_gamer',
+		])
+	})
+
+	it("falls back to the ladder's own games with an API that sends no ranked totals", async () => {
+		const { guild, calls } = fakeGuild([
+			{ id: 'alice', name: 'alice', roleIds: [] },
+		])
+		await runSweep({
+			...base,
+			playedRole: RANKED_GAMER,
+			roleIds: { ...roleIds, ranked_gamer: 'r-ranked_gamer' },
+			guild,
+			dryRun: false,
+			fetchStandings: standingsOf({
+				alice: {
+					current: { gamesPlayed: 2, rating: 600, rank: null },
+					previous: null,
+				},
+			}),
+		})
+		expect(calls).toEqual(['+alice:r-ranked_gamer'])
+	})
+
+	it('gives no Ranked Gamer without the playedRole option', async () => {
+		const { guild, calls } = fakeGuild([
+			{ id: 'alice', name: 'alice', roleIds: [] },
+		])
+		await runSweep({
+			...base,
+			roleIds: { ...roleIds, ranked_gamer: 'r-ranked_gamer' },
+			guild,
+			dryRun: false,
+			fetchStandings: standingsOf({
+				alice: {
+					current: { gamesPlayed: 2, rating: 600, rank: null },
+					previous: null,
+				},
+			}),
+		})
+		expect(calls).toEqual([])
 	})
 
 	it('changes nothing when the standings request fails', async () => {
