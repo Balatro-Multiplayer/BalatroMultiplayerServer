@@ -212,6 +212,15 @@ describe('standings service', () => {
 							['p-bob', { gamesPlayed: 12, rating: 760 }],
 						]),
 			topPlayerIds: async () => ['p-someone', 'p-alice'],
+			// Every ranked board summed: Alice also plays Smallworld, Bob only
+			// played last season.
+			rankedGames: async (seasonId) =>
+				seasonId === 2
+					? new Map([['p-alice', 41]])
+					: new Map([
+							['p-alice', 60],
+							['p-bob', 12],
+						]),
 			playersChangedSince: async () => [
 				{ playerId: 'p-alice', updatedAt: new Date('2026-11-19T11:59:45Z') },
 			],
@@ -236,11 +245,13 @@ describe('standings service', () => {
 					playerId: 'p-alice',
 					current: { gamesPlayed: 30, rating: 1300 },
 					previous: { gamesPlayed: 50, rating: 1250 },
+					rankedGames: { current: 41, previous: 60 },
 				},
 				[BOB]: {
 					playerId: 'p-bob',
 					current: null,
 					previous: { gamesPlayed: 12, rating: 760 },
+					rankedGames: { current: 0, previous: 12 },
 				},
 			},
 			top: ['p-someone', 'p-alice'],
@@ -261,10 +272,11 @@ describe('standings service', () => {
 
 	it('has no previous standings in the first season', async () => {
 		const boardRatings = vi.fn().mockResolvedValue(new Map())
+		const rankedGames = vi.fn().mockResolvedValue(new Map())
 		const service = createStandingsService(
 			deps({
 				previousSeasonId: async () => null,
-				inBoardSnapshot: (read) => read(reads({ boardRatings })),
+				inBoardSnapshot: (read) => read(reads({ boardRatings, rankedGames })),
 			}),
 		)
 		const answer = await service.standings({
@@ -277,9 +289,11 @@ describe('standings service', () => {
 			playerId: 'p-bob',
 			current: null,
 			previous: null,
+			rankedGames: { current: 0, previous: 0 },
 		})
 		expect(answer.top).toEqual([])
 		expect(boardRatings).toHaveBeenCalledTimes(1)
+		expect(rankedGames).toHaveBeenCalledTimes(1)
 	})
 
 	it('does every board read inside one snapshot', async () => {
@@ -297,6 +311,10 @@ describe('standings service', () => {
 							order.push('top')
 							return []
 						},
+						rankedGames: async (seasonId) => {
+							order.push(`ranked ${seasonId}`)
+							return new Map()
+						},
 						playersChangedSince: async () => [],
 					})
 					order.push('close')
@@ -305,7 +323,15 @@ describe('standings service', () => {
 			}),
 		)
 		await service.standings({ ...BOARD, topN: 50, discordIds: [ALICE] })
-		expect(order).toEqual(['open', 'ratings 2', 'ratings 1', 'top', 'close'])
+		expect(order).toEqual([
+			'open',
+			'ratings 2',
+			'ratings 1',
+			'top',
+			'ranked 2',
+			'ranked 1',
+			'close',
+		])
 	})
 
 	it('throws without an active season', async () => {

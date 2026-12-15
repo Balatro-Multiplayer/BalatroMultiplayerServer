@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { loadConfig } from './env.js'
-import { LADDERS } from './ladders.js'
+import { LADDERS, RANKED_GAMER } from './ladders.js'
 
 const ROLES = [
 	'STONE',
@@ -30,7 +30,7 @@ function fullEnv(): NodeJS.ProcessEnv {
 
 describe('loadConfig', () => {
 	it('reads a full config with safe defaults', () => {
-		const result = loadConfig(fullEnv(), LADDERS)
+		const result = loadConfig(fullEnv(), LADDERS, RANKED_GAMER)
 		if (!result.ok) throw new Error(result.problems.join())
 		expect(result.config.dryRun).toBe(true)
 		expect(result.config.syncIntervalMs).toBe(10 * 60_000)
@@ -41,7 +41,7 @@ describe('loadConfig', () => {
 
 	it('lists every missing variable in one problem', () => {
 		const env = { ...fullEnv(), DISCORD_BOT_TOKEN: '', DISCORD_ROLE_FOIL: ' ' }
-		expect(loadConfig(env, LADDERS)).toEqual({
+		expect(loadConfig(env, LADDERS, RANKED_GAMER)).toEqual({
 			ok: false,
 			problems: ['missing DISCORD_BOT_TOKEN, DISCORD_ROLE_FOIL'],
 		})
@@ -61,7 +61,7 @@ describe('loadConfig', () => {
 	it('rejects two roles with the same id', () => {
 		const env = fullEnv()
 		env.DISCORD_ROLE_STEEL = env.DISCORD_ROLE_STONE
-		expect(loadConfig(env, LADDERS)).toEqual({
+		expect(loadConfig(env, LADDERS, RANKED_GAMER)).toEqual({
 			ok: false,
 			problems: [
 				'invalid DISCORD_ROLE_STEEL (same role as DISCORD_ROLE_STONE)',
@@ -77,7 +77,11 @@ describe('loadConfig', () => {
 		['no', true],
 		['', true],
 	])('DRY_RUN=%j -> %s', (value, dryRun) => {
-		const result = loadConfig({ ...fullEnv(), DRY_RUN: value }, LADDERS)
+		const result = loadConfig(
+			{ ...fullEnv(), DRY_RUN: value },
+			LADDERS,
+			RANKED_GAMER,
+		)
 		expect(result.ok && result.config.dryRun).toBe(dryRun)
 	})
 
@@ -99,7 +103,11 @@ describe('loadConfig', () => {
 		'rejects SYNC_INTERVAL_MINUTES=%s (under a minute or over a day)',
 		(value) => {
 			expect(
-				loadConfig({ ...fullEnv(), SYNC_INTERVAL_MINUTES: value }, LADDERS),
+				loadConfig(
+					{ ...fullEnv(), SYNC_INTERVAL_MINUTES: value },
+					LADDERS,
+					RANKED_GAMER,
+				),
 			).toEqual({
 				ok: false,
 				problems: ['invalid SYNC_INTERVAL_MINUTES'],
@@ -123,7 +131,11 @@ describe('loadConfig', () => {
 		'rejects MATCH_POLL_SECONDS=%s (under 5 seconds or over an hour)',
 		(value) => {
 			expect(
-				loadConfig({ ...fullEnv(), MATCH_POLL_SECONDS: value }, LADDERS),
+				loadConfig(
+					{ ...fullEnv(), MATCH_POLL_SECONDS: value },
+					LADDERS,
+					RANKED_GAMER,
+				),
 			).toEqual({
 				ok: false,
 				problems: ['invalid MATCH_POLL_SECONDS'],

@@ -1,4 +1,9 @@
-import type { Ladder, LeaderboardRole, RatingRole } from './ladders.js'
+import type {
+	Ladder,
+	LeaderboardRole,
+	PlayedRole,
+	RatingRole,
+} from './ladders.js'
 
 // Pure rules: a member's standing in, the role names they should hold out.
 // No Discord, no network. The role combination copies Botlatro
@@ -31,24 +36,28 @@ export interface Seasons {
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
+/** A linked member's ranked games over every board, this season and last. */
+export interface RankedGames {
+	current: number
+	previous: number
+}
+
 /**
- * Whether a member holds the ladder's played role ("Ranked Gamer"): 1+ game
- * this season, or 1+ game last season while this season is younger than
+ * Whether a linked member holds the played role ("Ranked Gamer"): 1+ ranked
+ * game this season, or 1+ last season while this season is younger than
  * `graceDays`.
  */
 export function earnsPlayedRole(
-	ladder: Ladder,
-	standing: MemberStanding,
+	played: PlayedRole,
+	games: RankedGames,
 	seasons: Seasons,
 	now: Date,
 ): boolean {
-	const played = ladder.playedRole
-	if (!played) return false
-	if ((standing.current?.gamesPlayed ?? 0) > 0) return true
+	if (games.current > 0) return true
 	const started = seasons.currentStartedAt
 	return (
 		seasons.previous !== null &&
-		(standing.previous?.gamesPlayed ?? 0) > 0 &&
+		games.previous > 0 &&
 		started != null &&
 		now.getTime() - started.getTime() < played.graceDays * DAY_MS
 	)
@@ -90,14 +99,11 @@ export function cutoffsFor(ladder: Ladder, seasonId: number): RatingRole[] {
  *   placement then (on that season's cutoffs). Leaderboard roles always
  *   follow the current board.
  * - Neither: none.
- * - Plus the played role, if the ladder has one and they earn it
- *   (earnsPlayedRole).
  */
 export function rolesForLadder(
 	ladder: Ladder,
 	standing: MemberStanding | undefined,
 	seasons: Seasons,
-	now: Date = new Date(),
 ): string[] {
 	if (!standing) return []
 	const roles: string[] = []
@@ -121,8 +127,6 @@ export function rolesForLadder(
 		)
 		if (rating) roles.push(rating)
 	}
-	if (ladder.playedRole && earnsPlayedRole(ladder, standing, seasons, now))
-		roles.push(ladder.playedRole.role)
 	return roles
 }
 

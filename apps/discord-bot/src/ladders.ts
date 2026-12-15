@@ -36,10 +36,9 @@ export interface Ladder {
 	ratingRolesBySeason: Record<number, RatingRole[]>
 	/** A member holds at most one: the smallest `top` their place fits in. */
 	leaderboardRoles: LeaderboardRole[]
-	/** A role for every linked member who plays this board at all (rank-logic.ts). */
-	playedRole?: PlayedRole
 }
 
+/** A role for every linked member who plays ranked at all, on any board (rank-logic.ts). */
 export interface PlayedRole {
 	role: string
 	/**
@@ -69,22 +68,26 @@ export const EXPANDED: Ladder = {
 		{ role: 'holographic', top: 10 },
 		{ role: 'foil', top: 50 },
 	],
-	// "Ranked Gamer": 1+ game this season, or last season in a season's first week.
-	playedRole: { role: 'ranked_gamer', graceDays: 7 },
 }
 
 export const LADDERS: Ladder[] = [EXPANDED]
 
-/** Every role name the ladders use, each once. */
-export function managedRoleNames(ladders: Ladder[]): string[] {
+/** "Ranked Gamer": 1+ ranked game on any board this season, or last season in a season's first week. */
+export const RANKED_GAMER: PlayedRole = { role: 'ranked_gamer', graceDays: 7 }
+
+/** Every role name the ladders and the played role use, each once. */
+export function managedRoleNames(
+	ladders: Ladder[],
+	playedRole: PlayedRole | null,
+): string[] {
 	const names = new Set<string>()
 	for (const ladder of ladders) {
 		for (const r of ladder.ratingRoles) names.add(r.role)
 		for (const r of ladder.leaderboardRoles) names.add(r.role)
 		for (const set of Object.values(ladder.ratingRolesBySeason))
 			for (const r of set) names.add(r.role)
-		if (ladder.playedRole) names.add(ladder.playedRole.role)
 	}
+	if (playedRole) names.add(playedRole.role)
 	return [...names]
 }
 

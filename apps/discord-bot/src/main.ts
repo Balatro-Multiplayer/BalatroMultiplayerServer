@@ -8,7 +8,7 @@ import {
 } from 'discord.js'
 import { SYNC_COMMAND, guildPort, rolePlacementProblems } from './discord.js'
 import { loadConfig } from './env.js'
-import { LADDERS } from './ladders.js'
+import { LADDERS, RANKED_GAMER } from './ladders.js'
 import { createLiveUpdater } from './live.js'
 import {
 	createChangesClient,
@@ -48,7 +48,7 @@ function stayDisabled(reason: string): Promise<never> {
 	return new Promise<never>(() => {})
 }
 
-const loaded = loadConfig(process.env, LADDERS)
+const loaded = loadConfig(process.env, LADDERS, RANKED_GAMER)
 const config = loaded.ok
 	? loaded.config
 	: await stayDisabled(loaded.problems.join('; '))
@@ -71,6 +71,7 @@ async function sweepOptions(): Promise<SweepOptions> {
 		guild: guildPort(guild),
 		fetchStandings,
 		ladders: LADDERS,
+		playedRole: RANKED_GAMER,
 		roleIds: config.roleIds,
 		dryRun: config.dryRun,
 		links,

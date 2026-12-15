@@ -1,9 +1,11 @@
 import type { DiscordBotMember } from '@bmp/types'
-import { type Ladder, topNeeded } from './ladders.js'
+import { type Ladder, type PlayedRole, topNeeded } from './ladders.js'
 import {
 	type MemberStanding,
+	type RankedGames,
 	type RoleChanges,
 	type Seasons,
+	earnsPlayedRole,
 	planRoleChanges,
 	rolesForLadder,
 } from './rank-logic.js'
@@ -33,6 +35,8 @@ export interface SweepOptions {
 	guild: GuildPort
 	fetchStandings: FetchStandings
 	ladders: Ladder[]
+	/** The role for anyone who plays ranked at all ("Ranked Gamer"); none if unset. */
+	playedRole?: PlayedRole | null
 	/** Role name -> Discord role id, for every managed role. */
 	roleIds: Record<string, string>
 	dryRun: boolean
@@ -60,8 +64,14 @@ export interface SweepSummary {
 	durationMs: number
 }
 
-/** A linked member's standing with their place, and who they are linked to. */
-type LinkedMember = MemberStanding & { playerId: string }
+/**
+ * A linked member's standing with their place, who they are linked to, and
+ * their ranked games on every board (null from an API without them).
+ */
+type LinkedMember = MemberStanding & {
+	playerId: string
+	rankedGames: RankedGames | null
+}
 
 interface PlannedChange extends RoleChanges {
 	member: GuildMemberInfo
@@ -147,6 +157,7 @@ function withRank(
 			rank: rankOf.get(member.playerId) ?? null,
 		},
 		previous: member.previous,
+		rankedGames: member.rankedGames ?? null,
 	}
 }
 
@@ -201,6 +212,8 @@ async function syncMembers(
 	const plans: PlannedChange[] = []
 	for (const member of members) {
 		const wanted: string[] = []
+		// Any ladder's answer carries the same ranked games and seasons.
+		let played: { games: RankedGames; seasons: Seasons } | null = null
 		for (const ladder of opts.ladders) {
 			const board = standings.get(ladder)
 			if (!board) continue
@@ -208,10 +221,24 @@ async function syncMembers(
 			if (standing) {
 				linkedIds.add(member.id)
 				opts.links?.set(member.id, standing.playerId)
+				played ??= {
+					// An older API: this board's games stand in for all boards.
+					games: standing.rankedGames ?? {
+						current: standing.current?.gamesPlayed ?? 0,
+						previous: standing.previous?.gamesPlayed ?? 0,
+					},
+					seasons: board.seasons,
+				}
 			}
-			for (const role of rolesForLadder(ladder, standing, board.seasons, now))
+			for (const role of rolesForLadder(ladder, standing, board.seasons))
 				wanted.push(opts.roleIds[role])
 		}
+		if (
+			opts.playedRole &&
+			played &&
+			earnsPlayedRole(opts.playedRole, played.games, played.seasons, now)
+		)
+			wanted.push(opts.roleIds[opts.playedRole.role])
 		if (!linkedIds.has(member.id)) opts.links?.delete(member.id)
 		const changes = planRoleChanges(member.roleIds, wanted, managed)
 		if (changes.add.length || changes.remove.length)

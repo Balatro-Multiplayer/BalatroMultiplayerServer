@@ -1,5 +1,5 @@
 import { DISCORD_ID_PATTERN } from '@bmp/types'
-import { type Ladder, managedRoleNames } from './ladders.js'
+import { type Ladder, type PlayedRole, managedRoleNames } from './ladders.js'
 
 // Every Discord-side value comes from the environment. A missing or malformed
 // required one disables the bot (main.ts logs one line, then idles until
@@ -34,6 +34,7 @@ export function roleEnvName(role: string): string {
 export function loadConfig(
 	env: NodeJS.ProcessEnv,
 	ladders: Ladder[],
+	playedRole: PlayedRole | null,
 ): ConfigResult {
 	const missing: string[] = []
 	const invalid: string[] = []
@@ -49,7 +50,7 @@ export function loadConfig(
 	const guildId = read('DISCORD_GUILD_ID', true)
 	const apiKey = read('DISCORD_BOT_API_KEY')
 	const roleIds: Record<string, string> = {}
-	for (const role of managedRoleNames(ladders))
+	for (const role of managedRoleNames(ladders, playedRole))
 		roleIds[role] = read(roleEnvName(role), true)
 
 	const seen = new Map<string, string>()

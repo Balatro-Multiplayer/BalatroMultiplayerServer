@@ -72,8 +72,8 @@ export function createStandingsService(deps: StandingsDeps) {
 				gameMode: req.gameMode,
 				seasonId: season,
 			}
-			const { current, previous, top } = await deps.inBoardSnapshot(
-				async (reads) => ({
+			const { current, previous, top, rankedNow, rankedBefore } =
+				await deps.inBoardSnapshot(async (reads) => ({
 					current: await reads.boardRatings(board, playerIds),
 					previous:
 						previousSeason === null
@@ -83,8 +83,12 @@ export function createStandingsService(deps: StandingsDeps) {
 									playerIds,
 								),
 					top: req.topN > 0 ? await reads.topPlayerIds(board, req.topN) : [],
-				}),
-			)
+					rankedNow: await reads.rankedGames(season, playerIds),
+					rankedBefore:
+						previousSeason === null
+							? new Map<string, number>()
+							: await reads.rankedGames(previousSeason, playerIds),
+				}))
 
 			const players: Record<string, DiscordBotMember> = {}
 			for (const [discordId, playerId] of playerOf)
@@ -92,6 +96,10 @@ export function createStandingsService(deps: StandingsDeps) {
 					playerId,
 					current: current.get(playerId) ?? null,
 					previous: previous.get(playerId) ?? null,
+					rankedGames: {
+						current: rankedNow.get(playerId) ?? 0,
+						previous: rankedBefore.get(playerId) ?? 0,
+					},
 				}
 			return {
 				season,
