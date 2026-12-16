@@ -20,6 +20,7 @@ import { runSavePart } from './run_save'
 import { finishGame, parsePlacements } from './results'
 import { SETUP_ACTIONS, setupForRestart } from './setup'
 import { PVP_MOD_ID, VERSION_MISMATCH, versionOutliers } from '../standing/pvp_version'
+import { startRefusal as tournamentStartRefusal } from '../tournament/lobby_rules'
 
 export interface ActionContext {
 	from: string
@@ -153,12 +154,13 @@ const startGame: AuthoritativeAction = {
 			for (const pl of present) versions[pl.id] = pl.info.pvpVersion || ''
 			if (versionOutliers(versions).length > 0) return { reject: VERSION_MISMATCH }
 		}
-		const started = newGame(
-			lobby,
-			ctx,
-			typeof p.stake === 'number' ? p.stake : null,
-			options,
-		)
+		const stake = typeof p.stake === 'number' ? p.stake : null
+		// A tournament lobby's game keeps to its round (tournament/lobby_rules.ts).
+		if (lobby.tournament) {
+			const refusal = tournamentStartRefusal(lobby.tournament.round, stake, options)
+			if (refusal) return { reject: refusal }
+		}
+		const started = newGame(lobby, ctx, stake, options)
 		return {
 			game: { ...emptyGame(), started, presence: startingPresence(started) },
 			params: startedParams(started),
