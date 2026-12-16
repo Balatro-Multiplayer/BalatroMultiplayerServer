@@ -336,14 +336,12 @@ describe('makeSeed', () => {
 })
 
 describe('action from a player marked away', () => {
-	it('relays it, marks the sender back, and tells the others', () => {
+	it('relays it and keeps the sender away until they join again', () => {
 		const away = disconnect(lobbyWith('a', 'b'), 'a', 'a-s1', 500).lobby
 		const step = send(away, 'a', { cid: 'c1', action: 'spdrn_player_ready', to: '*', params: {} })
 		expect(delivered(step)).toHaveLength(1)
-		expect(step.lobby.players.find((p) => p.id === 'a')?.awaySince).toBeNull()
-		const events = sends(step, ServerOp.EVENT)
-		expect(events.map((e) => (e.payload as { type: string }).type)).toEqual(['player_reconnected'])
-		expect(events[0].to).toEqual(['b'])
+		expect(step.lobby.players.find((p) => p.id === 'a')?.awaySince).toBe(500)
+		expect(sends(step, ServerOp.EVENT)).toEqual([])
 	})
 
 	it('still drops an action from a stranger', () => {

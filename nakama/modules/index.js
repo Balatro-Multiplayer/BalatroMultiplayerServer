@@ -9624,27 +9624,6 @@ function stringField(data, key) {
   return typeof value === "string" ? value : "";
 }
 function action(lobby, senderId, data, ctx) {
-  const sender = findPlayer(lobby, senderId);
-  if (!sender || sender.awaySince === null) return relayAction(lobby, senderId, data, ctx);
-  const back = __spreadProps(__spreadValues({}, lobby), {
-    players: lobby.players.map((p) => p.id === senderId ? __spreadProps(__spreadValues({}, p), { awaySince: null }) : p)
-  });
-  const payload = {
-    type: "player_reconnected",
-    lobbyCode: lobby.code,
-    playerId: senderId,
-    displayName: sender.info.displayName
-  };
-  const announce3 = {
-    kind: "send",
-    op: ServerOp.EVENT,
-    payload,
-    to: back.players.map((p) => p.id).filter((id) => id !== senderId)
-  };
-  const step = relayAction(back, senderId, data, ctx);
-  return __spreadProps(__spreadValues({}, step), { out: [announce3, ...step.out] });
-}
-function relayAction(lobby, senderId, data, ctx) {
   const cid = stringField(data, "cid").slice(0, MAX_CID_LENGTH);
   const key = stringField(data, "action");
   const to = stringField(data, "to");
