@@ -6419,703 +6419,6 @@ function rpcMuteSet(ctx, logger, nk, payload) {
   return JSON.stringify({ mutedPlayerIds: profile.mutedUserIds });
 }
 
-// src/integrity.ts
-var INTEGRITY_COLLECTION = "integrity";
-var INTEGRITY_KEY = "status";
-var INTEGRITY_TTL_MS = 6 * 60 * 1e3;
-var INTEGRITY_REQUIRED = "Launcher integrity verification required for ranked matchmaking";
-var USER_ID_PATTERN = /^[0-9a-f-]{36}$/;
-var CHALLENGE_ID_PATTERN = /^[0-9A-Za-z-]{1,64}$/;
-var MAX_RESPONSE_BYTES = 8 * 1024;
-var UNVERIFIED = { verified: false, expiresAt: null };
-var FAILED_VERDICT = { verified: false, expiresAt: null, failed: true };
-var DEFINITE_FAILURE_REASONS = ["wrong_response", "refused"];
-function verdictRecord(verified, permanent, now, reason) {
-  if (!verified) return reason && DEFINITE_FAILURE_REASONS.includes(reason) ? FAILED_VERDICT : UNVERIFIED;
-  return { verified: true, expiresAt: permanent ? null : now + INTEGRITY_TTL_MS };
-}
-function isVerified(record, now) {
-  return record.verified && (record.expiresAt === null || record.expiresAt > now);
-}
-function hasFailedVerdict(record) {
-  return record.failed === true;
-}
-function integrityRefusal(config, record, now) {
-  if (!config.integrityEnforced || isVerified(record, now)) return null;
-  return INTEGRITY_REQUIRED;
-}
-function readIntegrity(nk, userId) {
-  const objects = nk.storageRead([{ collection: INTEGRITY_COLLECTION, key: INTEGRITY_KEY, userId }]);
-  const value = objects.length > 0 ? objects[0].value : null;
-  if (!value) return UNVERIFIED;
-  if (value.verified !== true) return value.failed === true ? FAILED_VERDICT : UNVERIFIED;
-  return { verified: true, expiresAt: typeof value.expiresAt === "number" ? value.expiresAt : null };
-}
-function writeIntegrity(nk, userId, record) {
-  nk.storageWrite([
-    {
-      collection: INTEGRITY_COLLECTION,
-      key: INTEGRITY_KEY,
-      userId,
-      value: record,
-      permissionRead: 0,
-      permissionWrite: 0
-    }
-  ]);
-}
-function rpcLauncherSessionStart(ctx, logger, nk, payload) {
-  const userId = requireUser(ctx);
-  if (!isVerified(readIntegrity(nk, userId), Date.now())) writeIntegrity(nk, userId, UNVERIFIED);
-  const reply = callExpress(nk, logger, ctx.env, "/integrity/session-start", { nakamaUserId: userId });
-  return JSON.stringify({ started: reply !== null && reply.status >= 200 && reply.status < 300 });
-}
-function checkRankedReadiness(ctx, logger, nk, userId) {
-  callExpress(nk, logger, ctx.env, "/integrity/ranked-readiness", { nakamaUserId: userId });
-}
-function rpcLauncherChallengeAnswer(ctx, logger, nk, payload) {
-  const userId = requireUser(ctx);
-  const input = parsePayload(payload);
-  if (typeof input.challengeId !== "string" || !CHALLENGE_ID_PATTERN.test(input.challengeId))
-    throw runtimeError(INVALID_ARGUMENT, "challengeId is required");
-  const body = { nakamaUserId: userId, challengeId: input.challengeId };
-  if (input.refused === true) body.refused = true;
-  else if (input.response !== void 0) {
-    if (JSON.stringify(input.response).length > MAX_RESPONSE_BYTES)
-      throw runtimeError(INVALID_ARGUMENT, "response is too large");
-    body.response = input.response;
-  }
-  const reply = callExpress(nk, logger, ctx.env, "/integrity/answer", body);
-  if (!reply || reply.status < 200 || reply.status >= 300)
-    throw runtimeError(UNAVAILABLE, "The integrity service is unavailable");
-  return JSON.stringify({});
-}
-function requireUserId(input) {
-  if (typeof input.userId !== "string" || !USER_ID_PATTERN.test(input.userId))
-    throw runtimeError(INVALID_ARGUMENT, "userId is required");
-  return input.userId;
-}
-function optionalString(value) {
-  return typeof value === "string" ? value.slice(0, 200) : null;
-}
-function rpcAdminIntegritySet(ctx, logger, nk, payload) {
-  requireServer(ctx);
-  const input = parsePayload(payload);
-  const userId = requireUserId(input);
-  if (typeof input.verified !== "boolean") throw runtimeError(INVALID_ARGUMENT, "verified is required");
-  writeIntegrity(
-    nk,
-    userId,
-    verdictRecord(input.verified, input.permanent === true, Date.now(), optionalString(input.reason))
-  );
-  notify(nk, userId, NotifyCode.INTEGRITY, "integrity", {
-    verified: input.verified,
-    reason: optionalString(input.reason),
-    message: optionalString(input.message)
-  });
-  pushToLobby(nk, userId, { standing: standingFor(nk, settingsOf(ctx), userId, Date.now()).standing });
-  return JSON.stringify({});
-}
-function rpcAdminQueueCancel(ctx, logger, nk, payload) {
-  requireServer(ctx);
-  const input = parsePayload(payload);
-  const userId = requireUserId(input);
-  const reason = optionalString(input.reason);
-  if (!reason) throw runtimeError(INVALID_ARGUMENT, "reason is required");
-  notify(nk, userId, NotifyCode.QUEUE_CANCELLED, "queue_cancelled", {
-    modId: optionalString(input.modId),
-    mode: optionalString(input.mode),
-    reason,
-    requeue: false
-  });
-  return JSON.stringify({});
-}
-
-// src/standing/allowed.ts
-var BASELINE_MOD_IDS = [
-  "Balatro",
-  "Steamodded",
-  "Lovely",
-  "lovely-compat-BMM-Compat",
-  "MultiplayerAPI",
-  "MultiplayerSPDRN",
-  "MultiplayerPvP"
-];
-function allowedModIds(config) {
-  const out = [];
-  for (const id of BASELINE_MOD_IDS.concat(config.queueAllowedModIds, config.queueAllowedModIdsExtra)) {
-    if (out.indexOf(id) === -1) out.push(id);
-  }
-  return out;
-}
-function standingInputsChanged(before, after) {
-  const a = allowedModIds(before);
-  const b = allowedModIds(after);
-  return a.length !== b.length || a.some((id) => b.indexOf(id) === -1);
-}
-function parseExtraSeed(value) {
-  if (value === void 0) return null;
-  const ids = value.split(/[\s,]+/).filter((id) => id !== "");
-  if (ids.length === 0) return null;
-  return modIdsOf(ids);
-}
-function seededExtra(current, seed) {
-  const missing = seed.filter((id, i) => current.indexOf(id) === -1 && seed.indexOf(id) === i);
-  return missing.length > 0 ? current.concat(missing) : null;
-}
-
-// src/standing/standing.ts
-var VERIFIED = { standing: "verified", disallowed: [], reason: null };
-var VALID = { standing: "valid", disallowed: [], reason: null };
-function standingOf(input) {
-  if (input.verified) return VERIFIED;
-  if (!input.report) return { standing: "none", disallowed: [], reason: "unreported" };
-  if (input.allowedIds === "any") return VALID;
-  const disallowed = disallowedMods(input.report.mods, input.allowedIds);
-  if (disallowed.length > 0) return { standing: "none", disallowed, reason: "mods_not_allowed" };
-  return VALID;
-}
-var RANK = { none: 0, valid: 1, verified: 2 };
-function meetsRequirement(standing, required) {
-  return RANK[standing] >= RANK[required];
-}
-function requiredStandingFor(ranked, integrityEnforced) {
-  return ranked && integrityEnforced ? "verified" : "valid";
-}
-
-// src/standing/current.ts
-function standingFor(nk, settings, userId, now, config = readConfig(nk)) {
-  return standingOf({
-    verified: isVerified(readIntegrity(nk, userId), now),
-    report: readModReport(nk, userId),
-    allowedIds: settings.allowedModsChecked ? allowedModIds(config) : "any"
-  });
-}
-
-// src/standing/rpc.ts
-function rpcAccountStanding(ctx, logger, nk, payload) {
-  const userId = requireUser(ctx);
-  return JSON.stringify(standingFor(nk, settingsOf(ctx), userId, Date.now()));
-}
-
-// src/achievements/rpc.ts
-var USER_ID2 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-var PRIVILEGE = /^[a-z0-9_-]{1,64}$/i;
-function catalogView(progress, holdings, selected, enabled) {
-  return {
-    avatars: CATALOG.map((entry) => ({
-      id: entry.id,
-      unlocked: isSelectable(entry.id, holdings),
-      goal: goalOf(entry, progress, holdings)
-    })),
-    selected,
-    enabled
-  };
-}
-function viewOf3(nk, userId, fallbackName) {
-  const profile = profileFor(nk, userId, fallbackName);
-  const progress = progressFor(nk, userId);
-  const holdings = { privileges: profile.privileges, unlocked: progress.unlocked };
-  return catalogView(progress, holdings, profile.preferredJoker, readConfig(nk).achievementsEnabled);
-}
-function rpcAvatarCatalog(ctx, logger, nk, payload) {
-  const userId = requireUser(ctx);
-  return JSON.stringify(viewOf3(nk, userId, ctx.username));
-}
-function rpcAdminAvatarsFor(ctx, logger, nk, payload) {
-  requireServer(ctx);
-  const input = parsePayload(payload);
-  let view2;
-  if (input.userId !== void 0) {
-    if (typeof input.userId !== "string" || !USER_ID2.test(input.userId)) throw runtimeError(INVALID_ARGUMENT, "Invalid userId");
-    if (!readProfile(nk, input.userId)) throw runtimeError(NOT_FOUND, "No such player");
-    view2 = viewOf3(nk, input.userId, "");
-  } else {
-    const privileges = input.privileges;
-    if (!Array.isArray(privileges) || !privileges.every((p) => typeof p === "string" && PRIVILEGE.test(p)))
-      throw runtimeError(INVALID_ARGUMENT, "userId or privileges is required");
-    const progress = emptyProgress();
-    view2 = catalogView(progress, { privileges, unlocked: [] }, "j_joker", readConfig(nk).achievementsEnabled);
-  }
-  return JSON.stringify(__spreadProps(__spreadValues({}, view2), { jokers: view2.avatars.filter((a) => a.unlocked).map((a) => a.id) }));
-}
-function testingRpcsAllowed(ctx) {
-  return settingsOf(ctx).testingRpcs;
-}
-var isFields = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-var isCount = (value) => typeof value === "number" && Number.isInteger(value) && value >= 0;
-function editedProgress(progress, edit) {
-  const next = __spreadProps(__spreadValues({}, progress), { counters: __spreadValues({}, progress.counters), deckGames: __spreadValues({}, progress.deckGames) });
-  if (edit.counters !== void 0) {
-    if (!isFields(edit.counters)) throw runtimeError(INVALID_ARGUMENT, "counters must be an object");
-    for (const key in edit.counters) {
-      const value = edit.counters[key];
-      if (key === "bestWinStreak") {
-        if (!isCount(value)) throw runtimeError(INVALID_ARGUMENT, "Invalid counter bestWinStreak");
-        next.winStreak = { current: Math.min(next.winStreak.current, value), best: value };
-        continue;
-      }
-      if (COUNTERS.indexOf(key) === -1 || !isCount(value))
-        throw runtimeError(INVALID_ARGUMENT, `Invalid counter ${key}`);
-      next.counters[key] = value;
-    }
-  }
-  if (edit.deckGames !== void 0) {
-    if (!isFields(edit.deckGames)) throw runtimeError(INVALID_ARGUMENT, "deckGames must be an object");
-    for (const deck in edit.deckGames) {
-      const value = edit.deckGames[deck];
-      if (VANILLA_DECKS.indexOf(deck) === -1 || !isCount(value))
-        throw runtimeError(INVALID_ARGUMENT, `Invalid deck ${deck}`);
-      next.deckGames[deck] = value;
-    }
-  }
-  if (edit.spdrnModesPlayed !== void 0) {
-    const modes = Array.isArray(edit.spdrnModesPlayed) ? edit.spdrnModesPlayed.map(spdrnModeOf) : [null];
-    if (modes.some((m) => m === null)) throw runtimeError(INVALID_ARGUMENT, "Invalid spdrnModesPlayed");
-    next.spdrnModesPlayed = modes;
-  }
-  if (edit.milestones !== void 0) {
-    const list = edit.milestones;
-    if (!Array.isArray(list) || !list.every((m) => MILESTONES.indexOf(m) !== -1))
-      throw runtimeError(INVALID_ARGUMENT, "Invalid milestones");
-    next.milestones = list;
-  }
-  if (edit.unlocked !== void 0) {
-    if (!Array.isArray(edit.unlocked) || !edit.unlocked.every(isAvatarId)) throw runtimeError(INVALID_ARGUMENT, "Invalid unlocked");
-    next.unlocked = edit.unlocked;
-  }
-  return next;
-}
-function rpcAdminProgressSet(ctx, logger, nk, payload) {
-  requireServer(ctx);
-  if (!testingRpcsAllowed(ctx)) throw runtimeError(PERMISSION_DENIED, "Testing RPCs are off on this server");
-  const input = parsePayload(payload);
-  if (typeof input.userId !== "string" || !USER_ID2.test(input.userId)) throw runtimeError(INVALID_ARGUMENT, "Invalid userId");
-  const userId = input.userId;
-  if (!readProfile(nk, userId)) throw runtimeError(NOT_FOUND, "No such player");
-  const { after } = updateProgress(nk, userId, (progress) => editedProgress(input.reset === true ? emptyProgress() : progress, input));
-  logger.info("Achievement progress of %s set for testing", userId);
-  return JSON.stringify({ progress: after });
-}
-
-// src/shared/replay/events.ts
-function eventOf(tuple) {
-  var _a;
-  if (!Array.isArray(tuple) || typeof tuple[1] !== "string") return null;
-  return { t: typeof tuple[0] === "number" ? tuple[0] : 0, opcode: tuple[1], args: (_a = tuple[2]) != null ? _a : null };
-}
-function eventsOfTuples(tuples) {
-  const events = [];
-  for (const tuple of tuples) {
-    const event2 = eventOf(tuple);
-    if (event2) events.push(event2);
-  }
-  return events;
-}
-function eventsOf2(log) {
-  if (!log) return [];
-  return eventsOfTuples(log.lines.map((line) => JSON.parse(line)));
-}
-function tuplesOfStored(value) {
-  if (value === null || typeof value !== "object") return [];
-  const { lines, events } = value;
-  if (Array.isArray(lines)) return lines.map((line) => JSON.parse(String(line)));
-  return Array.isArray(events) ? events : [];
-}
-function eventsOfStored(value) {
-  return eventsOfTuples(tuplesOfStored(value));
-}
-function eventsByPlayer(logs) {
-  const events = {};
-  for (const userId in logs) events[userId] = eventsOf2(logs[userId]);
-  return events;
-}
-
-// src/lobby/storage.ts
-function myRunKey(run) {
-  const reversed = String(9999999999999 - run.endedAt).padStart(13, "0");
-  return `${reversed}:${run.runId}`;
-}
-function logKey(runId, playerId) {
-  return `${runId}:${playerId}`;
-}
-function logChecksOf(run, logs, sha256) {
-  const checks = {};
-  for (const player of run.players)
-    checks[player.id] = checkLog(logs[player.id], sha256).check;
-  return checks;
-}
-function runWrites(run, logs, sha256) {
-  const checks = {};
-  const logChecks = {};
-  const logGaps = {};
-  const logHeld = {};
-  for (const player of run.players) {
-    checks[player.id] = checkLog(logs[player.id], sha256);
-    logChecks[player.id] = checks[player.id].check;
-    logGaps[player.id] = logGapsOf(logs[player.id]);
-    logHeld[player.id] = logHeldOf(logs[player.id]);
-  }
-  const writes = [
-    {
-      collection: RUNS_COLLECTION,
-      key: run.runId,
-      userId: SYSTEM_USER_ID,
-      value: __spreadProps(__spreadValues({}, run), { logChecks, logGaps, logHeld }),
-      permissionRead: 2,
-      permissionWrite: 0
-    }
-  ];
-  for (const player of run.players) {
-    const log = logs[player.id];
-    writes.push({
-      collection: LOGS_COLLECTION,
-      key: logKey(run.runId, player.id),
-      userId: SYSTEM_USER_ID,
-      value: {
-        lines: log ? log.lines : [],
-        eventCount: log ? log.lines.length : 0,
-        truncated: log ? log.truncated : false,
-        gaps: logGaps[player.id],
-        carbonHash: checks[player.id].carbonHash,
-        check: checks[player.id].check
-      },
-      permissionRead: 0,
-      permissionWrite: 0
-    });
-    const placement = run.placements.filter((p) => p.playerId === player.id)[0];
-    writes.push({
-      collection: MY_RUNS_COLLECTION,
-      key: myRunKey(run),
-      userId: player.id,
-      value: {
-        runId: run.runId,
-        code: run.code,
-        modId: run.modId,
-        startedAt: run.startedAt,
-        endedAt: run.endedAt,
-        status: run.status,
-        place: placement ? placement.place : null,
-        rating: run.ratings && run.ratings[player.id] || null
-      },
-      permissionRead: 1,
-      permissionWrite: 0
-    });
-  }
-  return writes;
-}
-function saveRun(nk, run, logs) {
-  const writes = runWrites(run, logs, (input) => nk.sha256Hash(input));
-  nk.storageWrite(writes);
-  return writes[0].value;
-}
-function readRun(nk, runId) {
-  if (typeof runId !== "string" || runId === "")
-    throw runtimeError(INVALID_ARGUMENT, "runId is required");
-  const objects = nk.storageRead([
-    { collection: RUNS_COLLECTION, key: runId, userId: SYSTEM_USER_ID }
-  ]);
-  if (objects.length === 0) throw runtimeError(NOT_FOUND, "Run not found");
-  return objects[0].value;
-}
-function rpcRunGet(ctx, logger, nk, payload) {
-  const userId = requireUser(ctx);
-  const run = readRun(nk, parsePayload(payload).runId);
-  if (!run.players.some((p) => p.id === userId))
-    throw runtimeError(NOT_FOUND, "Run not found");
-  return JSON.stringify(run);
-}
-function rpcRunLogs(ctx, logger, nk, payload) {
-  const userId = requireUser(ctx);
-  const input = parsePayload(payload);
-  const run = readRun(nk, input.runId);
-  if (!run.players.some((p) => p.id === userId))
-    throw runtimeError(NOT_FOUND, "Run not found");
-  const wanted = run.players.filter(
-    (p) => typeof input.playerId !== "string" || p.id === input.playerId
-  );
-  const objects = nk.storageRead(
-    wanted.map((p) => ({
-      collection: LOGS_COLLECTION,
-      key: logKey(run.runId, p.id),
-      userId: SYSTEM_USER_ID
-    }))
-  );
-  const logs = {};
-  for (const object of objects) {
-    const _a = object.value, { lines } = _a, rest = __objRest(_a, ["lines"]);
-    logs[object.key.slice(run.runId.length + 1)] = __spreadProps(__spreadValues({}, rest), { events: tuplesOfStored(object.value) });
-  }
-  return JSON.stringify({ logs });
-}
-var RUNS_PAGE = 20;
-function rpcRunsMine(ctx, logger, nk, payload) {
-  const userId = requireUser(ctx);
-  const input = parsePayload(payload);
-  const cursor = typeof input.cursor === "string" ? input.cursor : "";
-  let page;
-  try {
-    page = nk.storageList(userId, MY_RUNS_COLLECTION, RUNS_PAGE, cursor);
-  } catch (e) {
-    if (cursor !== "") throw runtimeError(INVALID_ARGUMENT, "Invalid cursor");
-    throw e;
-  }
-  return JSON.stringify({
-    runs: (page.objects || []).map((o) => o.value),
-    cursor: page.cursor || ""
-  });
-}
-
-// src/achievements/backfill.ts
-var BACKFILL_COLLECTION = "achievements_backfill";
-var BACKFILL_KEY = "state";
-var RUN_KEY = "run";
-var DISCORD_MILESTONE = "discordLinked";
-var PLAYER_PAGE = 20;
-var LIST_PAGE3 = 100;
-var READ_BATCH = 100;
-var byEndThenId = (a, b) => a.run.endedAt - b.run.endedAt || (a.run.runId < b.run.runId ? -1 : a.run.runId > b.run.runId ? 1 : 0);
-function backfilledProgress(before, playerId, games, privileges, discordLinked) {
-  let progress = __spreadProps(__spreadValues({}, emptyProgress()), {
-    milestones: before.milestones,
-    unlocked: before.unlocked
-  });
-  for (const game of games.slice().sort(byEndThenId))
-    progress = outcomeOf(
-      progress,
-      game.run,
-      playerId,
-      game.facts,
-      privileges
-    ).progress;
-  if (discordLinked) progress = withMilestone(progress, DISCORD_MILESTONE);
-  return __spreadProps(__spreadValues({}, withEarned(progress, privileges).progress), { backfilled: true });
-}
-function chunks(items, size) {
-  const out = [];
-  for (let i = 0; i < items.length; i += size)
-    out.push(items.slice(i, i + size));
-  return out;
-}
-function runIdsOf(nk, userId) {
-  const ids = [];
-  let cursor = "";
-  do {
-    const page = nk.storageList(userId, MY_RUNS_COLLECTION, LIST_PAGE3, cursor);
-    for (const o of page.objects || []) {
-      const runId = o.value.runId;
-      if (typeof runId === "string") ids.push(runId);
-    }
-    cursor = page.cursor || "";
-  } while (cursor !== "");
-  return ids;
-}
-function storedGamesOf(nk, userId) {
-  const runs = [];
-  for (const ids of chunks(runIdsOf(nk, userId), READ_BATCH)) {
-    const objects = nk.storageRead(
-      ids.map((key) => ({
-        collection: RUNS_COLLECTION,
-        key,
-        userId: SYSTEM_USER_ID
-      }))
-    );
-    for (const o of objects) {
-      const run = o.value;
-      if (FINISHED_STATUSES.indexOf(run.status) !== -1) runs.push(run);
-    }
-  }
-  const games = [];
-  for (const batch of chunks(runs, Math.max(1, Math.floor(READ_BATCH / 2)))) {
-    const reads = batch.flatMap(
-      (run) => run.players.map((p) => ({
-        collection: LOGS_COLLECTION,
-        key: logKey(run.runId, p.id),
-        userId: SYSTEM_USER_ID
-      }))
-    );
-    const logs = {};
-    for (const o of nk.storageRead(reads)) logs[o.key] = o.value;
-    for (const run of batch) {
-      const events = {};
-      for (const p of run.players)
-        events[p.id] = eventsOfStored(logs[logKey(run.runId, p.id)]);
-      games.push({ run, facts: factsByPlayer(run, events) });
-    }
-  }
-  return games;
-}
-function backfillPlayer(nk, userId, privileges, discordLinked) {
-  const stored = readProgress(nk, userId);
-  if (stored && stored.progress.backfilled) return false;
-  let filled = false;
-  updateProgress(nk, userId, (before) => {
-    if (before.backfilled) {
-      filled = false;
-      return before;
-    }
-    filled = true;
-    return backfilledProgress(
-      before,
-      userId,
-      storedGamesOf(nk, userId),
-      privileges,
-      discordLinked
-    );
-  });
-  return filled;
-}
-function isDone(nk) {
-  return nk.storageRead([
-    {
-      collection: BACKFILL_COLLECTION,
-      key: BACKFILL_KEY,
-      userId: SYSTEM_USER_ID
-    }
-  ]).length > 0;
-}
-function markDone(nk) {
-  nk.storageWrite([
-    {
-      collection: BACKFILL_COLLECTION,
-      key: BACKFILL_KEY,
-      userId: SYSTEM_USER_ID,
-      value: { doneAt: Date.now() },
-      permissionRead: 0,
-      permissionWrite: 0
-    }
-  ]);
-}
-var NO_COUNTS = { filled: 0, skipped: 0, failed: 0 };
-var answer = (enabled, done, counts, cursor) => JSON.stringify(__spreadProps(__spreadValues({ enabled, done }, counts), { cursor }));
-function readRunFailures(nk) {
-  const stored = nk.storageRead([
-    { collection: BACKFILL_COLLECTION, key: RUN_KEY, userId: SYSTEM_USER_ID }
-  ])[0];
-  const failures = stored ? stored.value.failures : 0;
-  return typeof failures === "number" ? failures : 0;
-}
-function writeRunFailures(nk, failures) {
-  nk.storageWrite([
-    {
-      collection: BACKFILL_COLLECTION,
-      key: RUN_KEY,
-      userId: SYSTEM_USER_ID,
-      value: { failures },
-      permissionRead: 0,
-      permissionWrite: 0
-    }
-  ]);
-}
-function fillPage(nk, logger, objects) {
-  const counts = __spreadValues({}, NO_COUNTS);
-  for (const object of objects) {
-    if (object.key !== PROFILE_KEY) continue;
-    const profile = profileOf(object.value, "");
-    try {
-      if (backfillPlayer(
-        nk,
-        object.userId,
-        profile.privileges,
-        profile.discordIdHash !== null
-      ))
-        counts.filled++;
-      else counts.skipped++;
-    } catch (e) {
-      counts.failed++;
-      logger.error(
-        "Achievement backfill: could not fill %s: %v",
-        object.userId,
-        e
-      );
-    }
-  }
-  return counts;
-}
-function parseInput(payload) {
-  const input = parsePayload(payload);
-  if (input.cursor !== void 0 && typeof input.cursor !== "string")
-    throw runtimeError(INVALID_ARGUMENT, "Invalid cursor");
-  if (input.force !== void 0 && typeof input.force !== "boolean")
-    throw runtimeError(INVALID_ARGUMENT, "force must be a boolean");
-  return {
-    cursor: input.cursor || "",
-    force: input.force === true
-  };
-}
-function rpcAdminAchievementsBackfill(ctx, logger, nk, payload) {
-  requireServer(ctx);
-  const { cursor, force } = parseInput(payload);
-  if (!readConfig(nk).achievementsEnabled)
-    return answer(false, false, NO_COUNTS, "");
-  if (cursor === "" && !force && isDone(nk))
-    return answer(true, true, NO_COUNTS, "");
-  const page = listCollectionPage(nk, PLAYER_COLLECTION, PLAYER_PAGE, cursor);
-  const counts = fillPage(nk, logger, page.objects || []);
-  const next = page.cursor || "";
-  const failures = (cursor === "" ? 0 : readRunFailures(nk)) + counts.failed;
-  if (next !== "" || failures > 0) writeRunFailures(nk, failures);
-  const done = next === "" && failures === 0;
-  if (done) markDone(nk);
-  logger.info(
-    "Achievement backfill: %d filled, %d already filled, %d failed%s",
-    counts.filled,
-    counts.skipped,
-    counts.failed,
-    done ? ", done" : ""
-  );
-  return answer(true, done, counts, next);
-}
-
-// src/achievements/reset.ts
-var PAGE = 100;
-function keepsJoker(joker, privileges, unlocked) {
-  return isSelectable(joker, { privileges, unlocked });
-}
-function rpcAdminAvatarsReset(ctx, logger, nk, payload) {
-  requireServer(ctx);
-  const input = parsePayload(payload);
-  if (input.cursor !== void 0 && typeof input.cursor !== "string")
-    throw runtimeError(INVALID_ARGUMENT, "Invalid cursor");
-  if (input.dryRun !== void 0 && typeof input.dryRun !== "boolean")
-    throw runtimeError(INVALID_ARGUMENT, "dryRun must be a boolean");
-  const dryRun = input.dryRun === true;
-  let checked = 0;
-  let jokersReset = 0;
-  const page = listCollectionPage(
-    nk,
-    PLAYER_COLLECTION,
-    PAGE,
-    input.cursor || ""
-  );
-  for (const object of page.objects || []) {
-    if (object.key !== PROFILE_KEY) continue;
-    checked++;
-    const stored = profileOf(object.value, "");
-    const unlocked = progressFor(nk, object.userId).unlocked;
-    if (keepsJoker(stored.preferredJoker, stored.privileges, unlocked)) continue;
-    jokersReset++;
-    if (dryRun) continue;
-    const profile = updateProfile(
-      nk,
-      object.userId,
-      (current) => keepsJoker(current.preferredJoker, current.privileges, unlocked) ? current : __spreadProps(__spreadValues({}, current), { preferredJoker: DEFAULT_AVATAR })
-    );
-    profileChanged(nk, object.userId, profile);
-  }
-  logger.info(
-    "Avatar reset%s: %d checked, %d jokers reset",
-    dryRun ? " (dry run)" : "",
-    checked,
-    jokersReset
-  );
-  return JSON.stringify({
-    dryRun,
-    checked,
-    jokersReset,
-    cursor: page.cursor || ""
-  });
-}
-
 // src/matchmaking/group/binding.ts
 var BINDING_COLLECTION = "group_parties";
 var MEMBER_COLLECTION = "group_member";
@@ -7479,6 +6782,9 @@ function stringProperties(envelope) {
   return add.stringProperties || add.string_properties || {};
 }
 var IN_GROUP_QUEUE = "You are queueing with your lobby.";
+function refusalView(refusal) {
+  return { code: refusal.code, mods: refusedMods(refusal), reason: queueRefusalMessage(refusal) };
+}
 function beforeMatchmakerAdd(ctx, logger, nk, envelope) {
   if (!ctx.userId) return envelope;
   const props = stringProperties(envelope);
@@ -7486,7 +6792,10 @@ function beforeMatchmakerAdd(ctx, logger, nk, envelope) {
   if (unpinned) throw runtimeError(INVALID_ARGUMENT, TICKET_QUERY_MESSAGES[unpinned]);
   const ranked = props.kind === "ranked";
   const refused = queueRefusalFor(nk, settingsOf(ctx), ctx.userId, ranked, Date.now());
-  if (refused) throw runtimeError(PERMISSION_DENIED, queueRefusalMessage(refused));
+  if (refused) {
+    const view2 = refusalView(refused);
+    throw runtimeError(PERMISSION_DENIED, props.queueRefusals === "1" ? "queue_refused:" + JSON.stringify(view2) : view2.reason);
+  }
   const group = groupOf(nk, ctx.userId);
   if (group && blocksSoloQueue(group.phase)) throw runtimeError(PERMISSION_DENIED, IN_GROUP_QUEUE);
   if (ranked && readConfig(nk).integrityEnforced) checkRankedReadiness(ctx, logger, nk, ctx.userId);
@@ -7520,14 +6829,12 @@ function refusedPlayers(nk, settings, plan) {
   return out;
 }
 function cancelSoloQueue(nk, userId, modId, mode, refusal) {
-  notify(nk, userId, NotifyCode.QUEUE_CANCELLED, "queue_cancelled", {
+  notify(nk, userId, NotifyCode.QUEUE_CANCELLED, "queue_cancelled", __spreadProps(__spreadValues({
     modId,
-    mode,
-    reason: queueRefusalMessage(refusal),
-    code: refusal.code,
-    mods: refusedMods(refusal),
+    mode
+  }, refusalView(refusal)), {
     requeue: false
-  });
+  }));
 }
 function requeueSolos(nk, plan, refused) {
   const mode = plan.rankedMode !== "" ? plan.rankedMode : plan.gameMode;
@@ -7536,7 +6843,7 @@ function requeueSolos(nk, plan, refused) {
     if (grouped.indexOf(id) !== -1) continue;
     const own = refused.filter((r) => r.userId === id)[0];
     if (own) {
-      if (isStandingRefusal(own.refusal) || own.refusal.code === VERSION_MISMATCH) cancelSoloQueue(nk, id, plan.modId, mode, own.refusal);
+      cancelSoloQueue(nk, id, plan.modId, mode, own.refusal);
       continue;
     }
     notify(nk, id, NotifyCode.QUEUE_CANCELLED, "queue_cancelled", {
@@ -7545,6 +6852,46 @@ function requeueSolos(nk, plan, refused) {
       reason: "A matched player can no longer play",
       requeue: true
     });
+  }
+}
+
+// src/matchmaking/group/matched.ts
+function sameMembers2(a, b) {
+  return a.length === b.length && a.every((id) => b.indexOf(id) !== -1);
+}
+function groupFits(status, group, plan) {
+  return status !== null && status.phase === "queued" && status.modId === plan.modId && queueKey(status.mode, "casual") === plan.gameMode && sameMembers2(status.memberIds, group.memberIds);
+}
+function resolveGroups(nk, plan) {
+  const resolved = { homes: [], faulty: [] };
+  for (const group of plan.groups) {
+    const found = statusOf(nk, group.partyId);
+    if (found && groupFits(found.status, group, plan))
+      resolved.homes.push({ partyId: group.partyId, homeCode: found.binding.homeCode, memberIds: group.memberIds });
+    else resolved.faulty.push({ partyId: group.partyId, binding: found ? found.binding : null });
+  }
+  return resolved;
+}
+function tell(nk, homeCode, signal2) {
+  signalHome(nk, homeCode, signal2);
+}
+function requeueGroup(nk, home) {
+  tell(nk, home.homeCode, { type: "group_requeue", partyId: home.partyId });
+}
+function cancelGroupFor(nk, homeCode, partyId, reason, refused) {
+  tell(nk, homeCode, refused ? { type: "group_cancel", partyId, reason, refused } : { type: "group_cancel", partyId, reason });
+}
+function announceMatched(nk, home, matchId, code) {
+  tell(nk, home.homeCode, { type: "group_matched", partyId: home.partyId, matchId, code });
+}
+function requeuePartiesOf(nk, partyIds) {
+  for (const partyId of partyIds) {
+    const binding = readBinding(nk, partyId);
+    if (!binding) continue;
+    const found = statusOf(nk, partyId);
+    if (!found || found.status.phase !== "queued") continue;
+    clearMatched(nk, binding.modId, queueKey(found.status.mode, "casual"), found.status.memberIds);
+    requeueGroup(nk, { partyId, homeCode: binding.homeCode, memberIds: found.status.memberIds });
   }
 }
 
@@ -7574,179 +6921,23 @@ function partitionTeams(groups) {
   return ok([first, second]);
 }
 
-// src/matchmaking/queue.ts
-var QUEUE_COLLECTION = "queue_presence";
-var LIST_PAGE4 = 100;
-var MATCH_LIST_LIMIT = 100;
-var NOTIFICATIONS_STREAM2 = 0;
-var TOMBSTONE_MS = 6e4;
-var MOD_ID_PATTERN3 = /^[A-Za-z0-9_.-]{1,64}$/;
-function recordKey(modId, gameMode) {
-  return modId + ":" + gameMode;
+// src/standing/standing.ts
+var VERIFIED = { standing: "verified", disallowed: [], reason: null };
+var VALID = { standing: "valid", disallowed: [], reason: null };
+function standingOf(input) {
+  if (input.verified) return VERIFIED;
+  if (!input.report) return { standing: "none", disallowed: [], reason: "unreported" };
+  if (input.allowedIds === "any") return VALID;
+  const disallowed = disallowedMods(input.report.mods, input.allowedIds);
+  if (disallowed.length > 0) return { standing: "none", disallowed, reason: "mods_not_allowed" };
+  return VALID;
 }
-function field(obj, camel, snake) {
-  if (!obj || typeof obj !== "object") return void 0;
-  const o = obj;
-  return o[camel] !== void 0 ? o[camel] : o[snake];
+var RANK = { none: 0, valid: 1, verified: 2 };
+function meetsRequirement(standing, required) {
+  return RANK[standing] >= RANK[required];
 }
-function recordOf(input, output, sessionId, now) {
-  const add = field(input, "matchmakerAdd", "matchmaker_add");
-  const props = field(add, "stringProperties", "string_properties") || {};
-  const ticket = field(field(output, "matchmakerTicket", "matchmaker_ticket"), "ticket", "ticket");
-  const modId = props.modId;
-  const mode = props.mode;
-  if (typeof ticket !== "string" || typeof modId !== "string" || typeof mode !== "string") return null;
-  if (!MOD_ID_PATTERN3.test(modId) || !MOD_ID_PATTERN3.test(mode)) return null;
-  const gameMode = queueKey(mode, props.kind === "ranked" ? "ranked" : "casual");
-  return { modId, gameMode, ticket, sessionId, at: now };
-}
-function countQueues(modId, records, labels) {
-  const gameModes = {};
-  const entry = (mode) => gameModes[mode] = gameModes[mode] || { queued: 0, inMatch: 0 };
-  for (const r of records) {
-    if (r.modId !== modId) continue;
-    entry(r.gameMode).queued++;
-  }
-  for (const raw of labels) {
-    let label;
-    try {
-      label = JSON.parse(raw);
-    } catch (e) {
-      continue;
-    }
-    if (!label || label.modId !== modId || label.type !== "public" || !label.mode || !(label.size > 0)) continue;
-    entry(label.mode).inMatch += label.size;
-  }
-  return { modId, gameModes };
-}
-function deleteRecords(nk, userId, keys) {
-  if (keys.length === 0) return;
-  nk.storageDelete(keys.map((key) => ({ collection: QUEUE_COLLECTION, key, userId })));
-}
-function ownRecords(nk, userId) {
-  const out = [];
-  let cursor = "";
-  do {
-    const page = nk.storageList(userId, QUEUE_COLLECTION, LIST_PAGE4, cursor);
-    for (const o of page.objects || []) out.push(o);
-    cursor = page.cursor || "";
-  } while (cursor);
-  return out;
-}
-var REMOVED_PREFIX2 = "removed:";
-function isRecord(o) {
-  return o.key.indexOf(REMOVED_PREFIX2) !== 0;
-}
-function afterMatchmakerAdd(ctx, logger, nk, output, input) {
-  if (!ctx.userId) return;
-  const record = recordOf(input, output, ctx.sessionId || "", Date.now());
-  if (!record) return;
-  const tombstone = REMOVED_PREFIX2 + record.ticket;
-  const removed = nk.storageRead([{ collection: QUEUE_COLLECTION, key: tombstone, userId: ctx.userId }]);
-  if (removed.length > 0) {
-    deleteRecords(nk, ctx.userId, [tombstone]);
-    return;
-  }
-  nk.storageWrite([
-    {
-      collection: QUEUE_COLLECTION,
-      key: recordKey(record.modId, record.gameMode),
-      userId: ctx.userId,
-      value: __spreadValues({}, record),
-      permissionRead: 0,
-      permissionWrite: 0
-    }
-  ]);
-}
-function beforeMatchmakerRemove(ctx, logger, nk, envelope) {
-  const ticket = field(field(envelope, "matchmakerRemove", "matchmaker_remove"), "ticket", "ticket");
-  if (!ctx.userId || typeof ticket !== "string" || !ticket) return envelope;
-  const keys = ownRecords(nk, ctx.userId).filter((o) => isRecord(o) && o.value.ticket === ticket).map((o) => o.key);
-  if (keys.length > 0) {
-    deleteRecords(nk, ctx.userId, keys);
-  } else {
-    nk.storageWrite([
-      {
-        collection: QUEUE_COLLECTION,
-        key: REMOVED_PREFIX2 + ticket,
-        userId: ctx.userId,
-        value: { at: Date.now() },
-        permissionRead: 0,
-        permissionWrite: 0
-      }
-    ]);
-  }
-  return envelope;
-}
-function clearMatched(nk, modId, gameMode, userIds) {
-  for (const userId of userIds) deleteRecords(nk, userId, [recordKey(modId, gameMode)]);
-}
-function writeGroupRecords(nk, record, members) {
-  if (members.length === 0) return;
-  nk.storageWrite(
-    members.map((m) => ({
-      collection: QUEUE_COLLECTION,
-      key: recordKey(record.modId, record.gameMode),
-      userId: m.userId,
-      value: __spreadProps(__spreadValues({}, record), { sessionId: m.sessionId }),
-      permissionRead: 0,
-      permissionWrite: 0
-    }))
-  );
-}
-function sessionsOf(nk, userId) {
-  return nk.streamUserList({ mode: NOTIFICATIONS_STREAM2, subject: userId }, true, true).map((p) => p.sessionId);
-}
-function liveTicketHolders(nk, userIds, exceptTicket) {
-  return userIds.filter((userId) => {
-    const records = ownRecords(nk, userId).filter(isRecord).map((o) => o.value).filter((r) => r.ticket !== exceptTicket);
-    if (records.length === 0) return false;
-    const sessions = sessionsOf(nk, userId);
-    return records.some((r) => sessions.indexOf(r.sessionId) !== -1);
-  });
-}
-function liveRecordsOf(nk, userId) {
-  const sessions = sessionsOf(nk, userId);
-  return ownRecords(nk, userId).filter(isRecord).map((o) => o.value).filter((r) => sessions.indexOf(r.sessionId) !== -1);
-}
-function liveQueuedPlayers(nk, modId, now) {
-  const byUser = {};
-  let cursor = "";
-  do {
-    const page = nk.storageList(null, QUEUE_COLLECTION, LIST_PAGE4, cursor);
-    for (const o of page.objects || []) {
-      if (!isRecord(o)) {
-        if (now - Number(o.value.at) > TOMBSTONE_MS) deleteRecords(nk, o.userId, [o.key]);
-        continue;
-      }
-      if (modId !== null && o.value.modId !== modId) continue;
-      (byUser[o.userId] = byUser[o.userId] || []).push(o);
-    }
-    cursor = page.cursor || "";
-  } while (cursor);
-  const live = [];
-  for (const userId in byUser) {
-    const sessions = sessionsOf(nk, userId);
-    const dead = [];
-    for (const o of byUser[userId]) {
-      const record = o.value;
-      if (sessions.indexOf(record.sessionId) === -1) dead.push(o.key);
-      else live.push({ userId, record });
-    }
-    deleteRecords(nk, userId, dead);
-  }
-  return live;
-}
-function liveRecords(nk, modId, now) {
-  return liveQueuedPlayers(nk, modId, now).map((q) => q.record);
-}
-function rpcQueueCounts(ctx, logger, nk, payload) {
-  const modId = parsePayload(payload).modId;
-  if (typeof modId !== "string" || !MOD_ID_PATTERN3.test(modId))
-    throw runtimeError(INVALID_ARGUMENT, "Missing or invalid modId");
-  const query = "+label.modId:" + modId.replace(/[^A-Za-z0-9_]/g, "\\$&") + " +label.type:public";
-  const labels = nk.matchList(MATCH_LIST_LIMIT, true, null, 1, null, query).map((m) => m.label || "");
-  return JSON.stringify(countQueues(modId, liveRecords(nk, modId, Date.now()), labels));
+function requiredStandingFor(ranked, integrityEnforced) {
+  return ranked && integrityEnforced ? "verified" : "valid";
 }
 
 // src/matchmaking/matched.ts
@@ -7889,44 +7080,862 @@ function refuseMatch(nk, plan, refused, groups) {
   }
 }
 
-// src/matchmaking/group/matched.ts
-function sameMembers2(a, b) {
-  return a.length === b.length && a.every((id) => b.indexOf(id) !== -1);
+// src/matchmaking/queue.ts
+var QUEUE_COLLECTION = "queue_presence";
+var LIST_PAGE3 = 100;
+var MATCH_LIST_LIMIT = 100;
+var NOTIFICATIONS_STREAM2 = 0;
+var TOMBSTONE_MS = 6e4;
+var MOD_ID_PATTERN3 = /^[A-Za-z0-9_.-]{1,64}$/;
+function recordKey(modId, gameMode) {
+  return modId + ":" + gameMode;
 }
-function groupFits(status, group, plan) {
-  return status !== null && status.phase === "queued" && status.modId === plan.modId && queueKey(status.mode, "casual") === plan.gameMode && sameMembers2(status.memberIds, group.memberIds);
+function field(obj, camel, snake) {
+  if (!obj || typeof obj !== "object") return void 0;
+  const o = obj;
+  return o[camel] !== void 0 ? o[camel] : o[snake];
 }
-function resolveGroups(nk, plan) {
-  const resolved = { homes: [], faulty: [] };
-  for (const group of plan.groups) {
-    const found = statusOf(nk, group.partyId);
-    if (found && groupFits(found.status, group, plan))
-      resolved.homes.push({ partyId: group.partyId, homeCode: found.binding.homeCode, memberIds: group.memberIds });
-    else resolved.faulty.push({ partyId: group.partyId, binding: found ? found.binding : null });
+function recordOf(input, output, sessionId, now) {
+  const add = field(input, "matchmakerAdd", "matchmaker_add");
+  const props = field(add, "stringProperties", "string_properties") || {};
+  const ticket = field(field(output, "matchmakerTicket", "matchmaker_ticket"), "ticket", "ticket");
+  const modId = props.modId;
+  const mode = props.mode;
+  if (typeof ticket !== "string" || typeof modId !== "string" || typeof mode !== "string") return null;
+  if (!MOD_ID_PATTERN3.test(modId) || !MOD_ID_PATTERN3.test(mode)) return null;
+  const gameMode = queueKey(mode, props.kind === "ranked" ? "ranked" : "casual");
+  return { modId, gameMode, ticket, sessionId, at: now };
+}
+function countQueues(modId, records, labels) {
+  const gameModes = {};
+  const entry = (mode) => gameModes[mode] = gameModes[mode] || { queued: 0, inMatch: 0 };
+  for (const r of records) {
+    if (r.modId !== modId) continue;
+    entry(r.gameMode).queued++;
   }
-  return resolved;
-}
-function tell(nk, homeCode, signal2) {
-  signalHome(nk, homeCode, signal2);
-}
-function requeueGroup(nk, home) {
-  tell(nk, home.homeCode, { type: "group_requeue", partyId: home.partyId });
-}
-function cancelGroupFor(nk, homeCode, partyId, reason, refused) {
-  tell(nk, homeCode, refused ? { type: "group_cancel", partyId, reason, refused } : { type: "group_cancel", partyId, reason });
-}
-function announceMatched(nk, home, matchId, code) {
-  tell(nk, home.homeCode, { type: "group_matched", partyId: home.partyId, matchId, code });
-}
-function requeuePartiesOf(nk, partyIds) {
-  for (const partyId of partyIds) {
-    const binding = readBinding(nk, partyId);
-    if (!binding) continue;
-    const found = statusOf(nk, partyId);
-    if (!found || found.status.phase !== "queued") continue;
-    clearMatched(nk, binding.modId, queueKey(found.status.mode, "casual"), found.status.memberIds);
-    requeueGroup(nk, { partyId, homeCode: binding.homeCode, memberIds: found.status.memberIds });
+  for (const raw of labels) {
+    let label;
+    try {
+      label = JSON.parse(raw);
+    } catch (e) {
+      continue;
+    }
+    if (!label || label.modId !== modId || label.type !== "public" || !label.mode || !(label.size > 0)) continue;
+    entry(label.mode).inMatch += label.size;
   }
+  return { modId, gameModes };
+}
+function deleteRecords(nk, userId, keys) {
+  if (keys.length === 0) return;
+  nk.storageDelete(keys.map((key) => ({ collection: QUEUE_COLLECTION, key, userId })));
+}
+function ownRecords(nk, userId) {
+  const out = [];
+  let cursor = "";
+  do {
+    const page = nk.storageList(userId, QUEUE_COLLECTION, LIST_PAGE3, cursor);
+    for (const o of page.objects || []) out.push(o);
+    cursor = page.cursor || "";
+  } while (cursor);
+  return out;
+}
+var REMOVED_PREFIX2 = "removed:";
+function isRecord(o) {
+  return o.key.indexOf(REMOVED_PREFIX2) !== 0;
+}
+function afterMatchmakerAdd(ctx, logger, nk, output, input) {
+  if (!ctx.userId) return;
+  const record = recordOf(input, output, ctx.sessionId || "", Date.now());
+  if (!record) return;
+  const tombstone = REMOVED_PREFIX2 + record.ticket;
+  const removed = nk.storageRead([{ collection: QUEUE_COLLECTION, key: tombstone, userId: ctx.userId }]);
+  if (removed.length > 0) {
+    deleteRecords(nk, ctx.userId, [tombstone]);
+    return;
+  }
+  nk.storageWrite([
+    {
+      collection: QUEUE_COLLECTION,
+      key: recordKey(record.modId, record.gameMode),
+      userId: ctx.userId,
+      value: __spreadValues({}, record),
+      permissionRead: 0,
+      permissionWrite: 0
+    }
+  ]);
+}
+function beforeMatchmakerRemove(ctx, logger, nk, envelope) {
+  const ticket = field(field(envelope, "matchmakerRemove", "matchmaker_remove"), "ticket", "ticket");
+  if (!ctx.userId || typeof ticket !== "string" || !ticket) return envelope;
+  const keys = ownRecords(nk, ctx.userId).filter((o) => isRecord(o) && o.value.ticket === ticket).map((o) => o.key);
+  if (keys.length > 0) {
+    deleteRecords(nk, ctx.userId, keys);
+  } else {
+    nk.storageWrite([
+      {
+        collection: QUEUE_COLLECTION,
+        key: REMOVED_PREFIX2 + ticket,
+        userId: ctx.userId,
+        value: { at: Date.now() },
+        permissionRead: 0,
+        permissionWrite: 0
+      }
+    ]);
+  }
+  return envelope;
+}
+function clearMatched(nk, modId, gameMode, userIds) {
+  for (const userId of userIds) deleteRecords(nk, userId, [recordKey(modId, gameMode)]);
+}
+function writeGroupRecords(nk, record, members) {
+  if (members.length === 0) return;
+  nk.storageWrite(
+    members.map((m) => ({
+      collection: QUEUE_COLLECTION,
+      key: recordKey(record.modId, record.gameMode),
+      userId: m.userId,
+      value: __spreadProps(__spreadValues({}, record), { sessionId: m.sessionId }),
+      permissionRead: 0,
+      permissionWrite: 0
+    }))
+  );
+}
+function sessionsOf(nk, userId) {
+  return nk.streamUserList({ mode: NOTIFICATIONS_STREAM2, subject: userId }, true, true).map((p) => p.sessionId);
+}
+function liveTicketHolders(nk, userIds, exceptTicket) {
+  return userIds.filter((userId) => {
+    const records = ownRecords(nk, userId).filter(isRecord).map((o) => o.value).filter((r) => r.ticket !== exceptTicket);
+    if (records.length === 0) return false;
+    const sessions = sessionsOf(nk, userId);
+    return records.some((r) => sessions.indexOf(r.sessionId) !== -1);
+  });
+}
+function liveRecordsOf(nk, userId) {
+  const sessions = sessionsOf(nk, userId);
+  return ownRecords(nk, userId).filter(isRecord).map((o) => o.value).filter((r) => sessions.indexOf(r.sessionId) !== -1);
+}
+function liveQueuedPlayers(nk, modId, now) {
+  const byUser = {};
+  let cursor = "";
+  do {
+    const page = nk.storageList(null, QUEUE_COLLECTION, LIST_PAGE3, cursor);
+    for (const o of page.objects || []) {
+      if (!isRecord(o)) {
+        if (now - Number(o.value.at) > TOMBSTONE_MS) deleteRecords(nk, o.userId, [o.key]);
+        continue;
+      }
+      if (modId !== null && o.value.modId !== modId) continue;
+      (byUser[o.userId] = byUser[o.userId] || []).push(o);
+    }
+    cursor = page.cursor || "";
+  } while (cursor);
+  const live = [];
+  for (const userId in byUser) {
+    const sessions = sessionsOf(nk, userId);
+    const dead = [];
+    for (const o of byUser[userId]) {
+      const record = o.value;
+      if (sessions.indexOf(record.sessionId) === -1) dead.push(o.key);
+      else live.push({ userId, record });
+    }
+    deleteRecords(nk, userId, dead);
+  }
+  return live;
+}
+function liveRecords(nk, modId, now) {
+  return liveQueuedPlayers(nk, modId, now).map((q) => q.record);
+}
+function rpcQueueCounts(ctx, logger, nk, payload) {
+  const modId = parsePayload(payload).modId;
+  if (typeof modId !== "string" || !MOD_ID_PATTERN3.test(modId))
+    throw runtimeError(INVALID_ARGUMENT, "Missing or invalid modId");
+  const query = "+label.modId:" + modId.replace(/[^A-Za-z0-9_]/g, "\\$&") + " +label.type:public";
+  const labels = nk.matchList(MATCH_LIST_LIMIT, true, null, 1, null, query).map((m) => m.label || "");
+  return JSON.stringify(countQueues(modId, liveRecords(nk, modId, Date.now()), labels));
+}
+
+// src/integrity.ts
+var INTEGRITY_COLLECTION = "integrity";
+var INTEGRITY_KEY = "status";
+var INTEGRITY_TTL_MS = 6 * 60 * 1e3;
+var INTEGRITY_REQUIRED = "Launcher integrity verification required for ranked matchmaking";
+var USER_ID_PATTERN = /^[0-9a-f-]{36}$/;
+var CHALLENGE_ID_PATTERN = /^[0-9A-Za-z-]{1,64}$/;
+var MAX_RESPONSE_BYTES = 8 * 1024;
+var UNVERIFIED = { verified: false, expiresAt: null };
+var FAILED_VERDICT = { verified: false, expiresAt: null, failed: true };
+var DEFINITE_FAILURE_REASONS = ["wrong_response", "refused"];
+function verdictRecord(verified, permanent, now, reason) {
+  if (!verified) return reason && DEFINITE_FAILURE_REASONS.includes(reason) ? FAILED_VERDICT : UNVERIFIED;
+  return { verified: true, expiresAt: permanent ? null : now + INTEGRITY_TTL_MS };
+}
+function isVerified(record, now) {
+  return record.verified && (record.expiresAt === null || record.expiresAt > now);
+}
+function hasFailedVerdict(record) {
+  return record.failed === true;
+}
+function integrityRefusal(config, record, now) {
+  if (!config.integrityEnforced || isVerified(record, now)) return null;
+  return INTEGRITY_REQUIRED;
+}
+function readIntegrity(nk, userId) {
+  const objects = nk.storageRead([{ collection: INTEGRITY_COLLECTION, key: INTEGRITY_KEY, userId }]);
+  const value = objects.length > 0 ? objects[0].value : null;
+  if (!value) return UNVERIFIED;
+  if (value.verified !== true) return value.failed === true ? FAILED_VERDICT : UNVERIFIED;
+  return { verified: true, expiresAt: typeof value.expiresAt === "number" ? value.expiresAt : null };
+}
+function writeIntegrity(nk, userId, record) {
+  nk.storageWrite([
+    {
+      collection: INTEGRITY_COLLECTION,
+      key: INTEGRITY_KEY,
+      userId,
+      value: record,
+      permissionRead: 0,
+      permissionWrite: 0
+    }
+  ]);
+}
+function rpcLauncherSessionStart(ctx, logger, nk, payload) {
+  const userId = requireUser(ctx);
+  if (!isVerified(readIntegrity(nk, userId), Date.now())) writeIntegrity(nk, userId, UNVERIFIED);
+  const reply = callExpress(nk, logger, ctx.env, "/integrity/session-start", { nakamaUserId: userId });
+  return JSON.stringify({ started: reply !== null && reply.status >= 200 && reply.status < 300 });
+}
+function checkRankedReadiness(ctx, logger, nk, userId) {
+  callExpress(nk, logger, ctx.env, "/integrity/ranked-readiness", { nakamaUserId: userId });
+}
+function rpcLauncherChallengeAnswer(ctx, logger, nk, payload) {
+  const userId = requireUser(ctx);
+  const input = parsePayload(payload);
+  if (typeof input.challengeId !== "string" || !CHALLENGE_ID_PATTERN.test(input.challengeId))
+    throw runtimeError(INVALID_ARGUMENT, "challengeId is required");
+  const body = { nakamaUserId: userId, challengeId: input.challengeId };
+  if (input.refused === true) body.refused = true;
+  else if (input.response !== void 0) {
+    if (JSON.stringify(input.response).length > MAX_RESPONSE_BYTES)
+      throw runtimeError(INVALID_ARGUMENT, "response is too large");
+    body.response = input.response;
+  }
+  const reply = callExpress(nk, logger, ctx.env, "/integrity/answer", body);
+  if (!reply || reply.status < 200 || reply.status >= 300)
+    throw runtimeError(UNAVAILABLE, "The integrity service is unavailable");
+  return JSON.stringify({});
+}
+function requireUserId(input) {
+  if (typeof input.userId !== "string" || !USER_ID_PATTERN.test(input.userId))
+    throw runtimeError(INVALID_ARGUMENT, "userId is required");
+  return input.userId;
+}
+function optionalString(value) {
+  return typeof value === "string" ? value.slice(0, 200) : null;
+}
+function rpcAdminIntegritySet(ctx, logger, nk, payload) {
+  requireServer(ctx);
+  const input = parsePayload(payload);
+  const userId = requireUserId(input);
+  if (typeof input.verified !== "boolean") throw runtimeError(INVALID_ARGUMENT, "verified is required");
+  const verdict = verdictRecord(input.verified, input.permanent === true, Date.now(), optionalString(input.reason));
+  writeIntegrity(nk, userId, verdict);
+  notify(nk, userId, NotifyCode.INTEGRITY, "integrity", {
+    verified: input.verified,
+    reason: optionalString(input.reason),
+    message: optionalString(input.message)
+  });
+  const config = readConfig(nk);
+  if (hasFailedVerdict(verdict) && config.integrityEnforced) {
+    for (const { modId, gameMode } of liveRecordsOf(nk, userId)) {
+      if (!gameMode.startsWith("ranked:")) continue;
+      cancelSoloQueue(nk, userId, modId, gameMode.slice("ranked:".length), { code: "integrity_required" });
+      clearMatched(nk, modId, gameMode, [userId]);
+    }
+  }
+  pushToLobby(nk, userId, { standing: standingFor(nk, settingsOf(ctx), userId, Date.now(), config).standing });
+  return JSON.stringify({});
+}
+function rpcAdminQueueCancel(ctx, logger, nk, payload) {
+  requireServer(ctx);
+  const input = parsePayload(payload);
+  const userId = requireUserId(input);
+  const reason = optionalString(input.reason);
+  if (!reason) throw runtimeError(INVALID_ARGUMENT, "reason is required");
+  notify(nk, userId, NotifyCode.QUEUE_CANCELLED, "queue_cancelled", {
+    modId: optionalString(input.modId),
+    mode: optionalString(input.mode),
+    reason,
+    requeue: false
+  });
+  return JSON.stringify({});
+}
+
+// src/standing/allowed.ts
+var BASELINE_MOD_IDS = [
+  "Balatro",
+  "Steamodded",
+  "Lovely",
+  "lovely-compat-BMM-Compat",
+  "MultiplayerAPI",
+  "MultiplayerSPDRN",
+  "MultiplayerPvP"
+];
+function allowedModIds(config) {
+  const out = [];
+  for (const id of BASELINE_MOD_IDS.concat(config.queueAllowedModIds, config.queueAllowedModIdsExtra)) {
+    if (out.indexOf(id) === -1) out.push(id);
+  }
+  return out;
+}
+function standingInputsChanged(before, after) {
+  const a = allowedModIds(before);
+  const b = allowedModIds(after);
+  return a.length !== b.length || a.some((id) => b.indexOf(id) === -1);
+}
+function parseExtraSeed(value) {
+  if (value === void 0) return null;
+  const ids = value.split(/[\s,]+/).filter((id) => id !== "");
+  if (ids.length === 0) return null;
+  return modIdsOf(ids);
+}
+function seededExtra(current, seed) {
+  const missing = seed.filter((id, i) => current.indexOf(id) === -1 && seed.indexOf(id) === i);
+  return missing.length > 0 ? current.concat(missing) : null;
+}
+
+// src/standing/current.ts
+function standingFor(nk, settings, userId, now, config = readConfig(nk)) {
+  return standingOf({
+    verified: isVerified(readIntegrity(nk, userId), now),
+    report: readModReport(nk, userId),
+    allowedIds: settings.allowedModsChecked ? allowedModIds(config) : "any"
+  });
+}
+
+// src/standing/rpc.ts
+function rpcAccountStanding(ctx, logger, nk, payload) {
+  const userId = requireUser(ctx);
+  return JSON.stringify(standingFor(nk, settingsOf(ctx), userId, Date.now()));
+}
+
+// src/achievements/rpc.ts
+var USER_ID2 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var PRIVILEGE = /^[a-z0-9_-]{1,64}$/i;
+function catalogView(progress, holdings, selected, enabled) {
+  return {
+    avatars: CATALOG.map((entry) => ({
+      id: entry.id,
+      unlocked: isSelectable(entry.id, holdings),
+      goal: goalOf(entry, progress, holdings)
+    })),
+    selected,
+    enabled
+  };
+}
+function viewOf3(nk, userId, fallbackName) {
+  const profile = profileFor(nk, userId, fallbackName);
+  const progress = progressFor(nk, userId);
+  const holdings = { privileges: profile.privileges, unlocked: progress.unlocked };
+  return catalogView(progress, holdings, profile.preferredJoker, readConfig(nk).achievementsEnabled);
+}
+function rpcAvatarCatalog(ctx, logger, nk, payload) {
+  const userId = requireUser(ctx);
+  return JSON.stringify(viewOf3(nk, userId, ctx.username));
+}
+function rpcAdminAvatarsFor(ctx, logger, nk, payload) {
+  requireServer(ctx);
+  const input = parsePayload(payload);
+  let view2;
+  if (input.userId !== void 0) {
+    if (typeof input.userId !== "string" || !USER_ID2.test(input.userId)) throw runtimeError(INVALID_ARGUMENT, "Invalid userId");
+    if (!readProfile(nk, input.userId)) throw runtimeError(NOT_FOUND, "No such player");
+    view2 = viewOf3(nk, input.userId, "");
+  } else {
+    const privileges = input.privileges;
+    if (!Array.isArray(privileges) || !privileges.every((p) => typeof p === "string" && PRIVILEGE.test(p)))
+      throw runtimeError(INVALID_ARGUMENT, "userId or privileges is required");
+    const progress = emptyProgress();
+    view2 = catalogView(progress, { privileges, unlocked: [] }, "j_joker", readConfig(nk).achievementsEnabled);
+  }
+  return JSON.stringify(__spreadProps(__spreadValues({}, view2), { jokers: view2.avatars.filter((a) => a.unlocked).map((a) => a.id) }));
+}
+function testingRpcsAllowed(ctx) {
+  return settingsOf(ctx).testingRpcs;
+}
+var isFields = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var isCount = (value) => typeof value === "number" && Number.isInteger(value) && value >= 0;
+function editedProgress(progress, edit) {
+  const next = __spreadProps(__spreadValues({}, progress), { counters: __spreadValues({}, progress.counters), deckGames: __spreadValues({}, progress.deckGames) });
+  if (edit.counters !== void 0) {
+    if (!isFields(edit.counters)) throw runtimeError(INVALID_ARGUMENT, "counters must be an object");
+    for (const key in edit.counters) {
+      const value = edit.counters[key];
+      if (key === "bestWinStreak") {
+        if (!isCount(value)) throw runtimeError(INVALID_ARGUMENT, "Invalid counter bestWinStreak");
+        next.winStreak = { current: Math.min(next.winStreak.current, value), best: value };
+        continue;
+      }
+      if (COUNTERS.indexOf(key) === -1 || !isCount(value))
+        throw runtimeError(INVALID_ARGUMENT, `Invalid counter ${key}`);
+      next.counters[key] = value;
+    }
+  }
+  if (edit.deckGames !== void 0) {
+    if (!isFields(edit.deckGames)) throw runtimeError(INVALID_ARGUMENT, "deckGames must be an object");
+    for (const deck in edit.deckGames) {
+      const value = edit.deckGames[deck];
+      if (VANILLA_DECKS.indexOf(deck) === -1 || !isCount(value))
+        throw runtimeError(INVALID_ARGUMENT, `Invalid deck ${deck}`);
+      next.deckGames[deck] = value;
+    }
+  }
+  if (edit.spdrnModesPlayed !== void 0) {
+    const modes = Array.isArray(edit.spdrnModesPlayed) ? edit.spdrnModesPlayed.map(spdrnModeOf) : [null];
+    if (modes.some((m) => m === null)) throw runtimeError(INVALID_ARGUMENT, "Invalid spdrnModesPlayed");
+    next.spdrnModesPlayed = modes;
+  }
+  if (edit.milestones !== void 0) {
+    const list = edit.milestones;
+    if (!Array.isArray(list) || !list.every((m) => MILESTONES.indexOf(m) !== -1))
+      throw runtimeError(INVALID_ARGUMENT, "Invalid milestones");
+    next.milestones = list;
+  }
+  if (edit.unlocked !== void 0) {
+    if (!Array.isArray(edit.unlocked) || !edit.unlocked.every(isAvatarId)) throw runtimeError(INVALID_ARGUMENT, "Invalid unlocked");
+    next.unlocked = edit.unlocked;
+  }
+  return next;
+}
+function rpcAdminProgressSet(ctx, logger, nk, payload) {
+  requireServer(ctx);
+  if (!testingRpcsAllowed(ctx)) throw runtimeError(PERMISSION_DENIED, "Testing RPCs are off on this server");
+  const input = parsePayload(payload);
+  if (typeof input.userId !== "string" || !USER_ID2.test(input.userId)) throw runtimeError(INVALID_ARGUMENT, "Invalid userId");
+  const userId = input.userId;
+  if (!readProfile(nk, userId)) throw runtimeError(NOT_FOUND, "No such player");
+  const { after } = updateProgress(nk, userId, (progress) => editedProgress(input.reset === true ? emptyProgress() : progress, input));
+  logger.info("Achievement progress of %s set for testing", userId);
+  return JSON.stringify({ progress: after });
+}
+
+// src/shared/replay/events.ts
+function eventOf(tuple) {
+  var _a;
+  if (!Array.isArray(tuple) || typeof tuple[1] !== "string") return null;
+  return { t: typeof tuple[0] === "number" ? tuple[0] : 0, opcode: tuple[1], args: (_a = tuple[2]) != null ? _a : null };
+}
+function eventsOfTuples(tuples) {
+  const events = [];
+  for (const tuple of tuples) {
+    const event2 = eventOf(tuple);
+    if (event2) events.push(event2);
+  }
+  return events;
+}
+function eventsOf2(log) {
+  if (!log) return [];
+  return eventsOfTuples(log.lines.map((line) => JSON.parse(line)));
+}
+function tuplesOfStored(value) {
+  if (value === null || typeof value !== "object") return [];
+  const { lines, events } = value;
+  if (Array.isArray(lines)) return lines.map((line) => JSON.parse(String(line)));
+  return Array.isArray(events) ? events : [];
+}
+function eventsOfStored(value) {
+  return eventsOfTuples(tuplesOfStored(value));
+}
+function eventsByPlayer(logs) {
+  const events = {};
+  for (const userId in logs) events[userId] = eventsOf2(logs[userId]);
+  return events;
+}
+
+// src/lobby/storage.ts
+function myRunKey(run) {
+  const reversed = String(9999999999999 - run.endedAt).padStart(13, "0");
+  return `${reversed}:${run.runId}`;
+}
+function logKey(runId, playerId) {
+  return `${runId}:${playerId}`;
+}
+function logChecksOf(run, logs, sha256) {
+  const checks = {};
+  for (const player of run.players)
+    checks[player.id] = checkLog(logs[player.id], sha256).check;
+  return checks;
+}
+function runWrites(run, logs, sha256) {
+  const checks = {};
+  const logChecks = {};
+  const logGaps = {};
+  const logHeld = {};
+  for (const player of run.players) {
+    checks[player.id] = checkLog(logs[player.id], sha256);
+    logChecks[player.id] = checks[player.id].check;
+    logGaps[player.id] = logGapsOf(logs[player.id]);
+    logHeld[player.id] = logHeldOf(logs[player.id]);
+  }
+  const writes = [
+    {
+      collection: RUNS_COLLECTION,
+      key: run.runId,
+      userId: SYSTEM_USER_ID,
+      value: __spreadProps(__spreadValues({}, run), { logChecks, logGaps, logHeld }),
+      permissionRead: 2,
+      permissionWrite: 0
+    }
+  ];
+  for (const player of run.players) {
+    const log = logs[player.id];
+    writes.push({
+      collection: LOGS_COLLECTION,
+      key: logKey(run.runId, player.id),
+      userId: SYSTEM_USER_ID,
+      value: {
+        lines: log ? log.lines : [],
+        eventCount: log ? log.lines.length : 0,
+        truncated: log ? log.truncated : false,
+        gaps: logGaps[player.id],
+        carbonHash: checks[player.id].carbonHash,
+        check: checks[player.id].check
+      },
+      permissionRead: 0,
+      permissionWrite: 0
+    });
+    const placement = run.placements.filter((p) => p.playerId === player.id)[0];
+    writes.push({
+      collection: MY_RUNS_COLLECTION,
+      key: myRunKey(run),
+      userId: player.id,
+      value: {
+        runId: run.runId,
+        code: run.code,
+        modId: run.modId,
+        startedAt: run.startedAt,
+        endedAt: run.endedAt,
+        status: run.status,
+        place: placement ? placement.place : null,
+        rating: run.ratings && run.ratings[player.id] || null
+      },
+      permissionRead: 1,
+      permissionWrite: 0
+    });
+  }
+  return writes;
+}
+function saveRun(nk, run, logs) {
+  const writes = runWrites(run, logs, (input) => nk.sha256Hash(input));
+  nk.storageWrite(writes);
+  return writes[0].value;
+}
+function readRun(nk, runId) {
+  if (typeof runId !== "string" || runId === "")
+    throw runtimeError(INVALID_ARGUMENT, "runId is required");
+  const objects = nk.storageRead([
+    { collection: RUNS_COLLECTION, key: runId, userId: SYSTEM_USER_ID }
+  ]);
+  if (objects.length === 0) throw runtimeError(NOT_FOUND, "Run not found");
+  return objects[0].value;
+}
+function rpcRunGet(ctx, logger, nk, payload) {
+  const userId = requireUser(ctx);
+  const run = readRun(nk, parsePayload(payload).runId);
+  if (!run.players.some((p) => p.id === userId))
+    throw runtimeError(NOT_FOUND, "Run not found");
+  return JSON.stringify(run);
+}
+function rpcRunLogs(ctx, logger, nk, payload) {
+  const userId = requireUser(ctx);
+  const input = parsePayload(payload);
+  const run = readRun(nk, input.runId);
+  if (!run.players.some((p) => p.id === userId))
+    throw runtimeError(NOT_FOUND, "Run not found");
+  const wanted = run.players.filter(
+    (p) => typeof input.playerId !== "string" || p.id === input.playerId
+  );
+  const objects = nk.storageRead(
+    wanted.map((p) => ({
+      collection: LOGS_COLLECTION,
+      key: logKey(run.runId, p.id),
+      userId: SYSTEM_USER_ID
+    }))
+  );
+  const logs = {};
+  for (const object of objects) {
+    const _a = object.value, { lines } = _a, rest = __objRest(_a, ["lines"]);
+    logs[object.key.slice(run.runId.length + 1)] = __spreadProps(__spreadValues({}, rest), { events: tuplesOfStored(object.value) });
+  }
+  return JSON.stringify({ logs });
+}
+var RUNS_PAGE = 20;
+function rpcRunsMine(ctx, logger, nk, payload) {
+  const userId = requireUser(ctx);
+  const input = parsePayload(payload);
+  const cursor = typeof input.cursor === "string" ? input.cursor : "";
+  let page;
+  try {
+    page = nk.storageList(userId, MY_RUNS_COLLECTION, RUNS_PAGE, cursor);
+  } catch (e) {
+    if (cursor !== "") throw runtimeError(INVALID_ARGUMENT, "Invalid cursor");
+    throw e;
+  }
+  return JSON.stringify({
+    runs: (page.objects || []).map((o) => o.value),
+    cursor: page.cursor || ""
+  });
+}
+
+// src/achievements/backfill.ts
+var BACKFILL_COLLECTION = "achievements_backfill";
+var BACKFILL_KEY = "state";
+var RUN_KEY = "run";
+var DISCORD_MILESTONE = "discordLinked";
+var PLAYER_PAGE = 20;
+var LIST_PAGE4 = 100;
+var READ_BATCH = 100;
+var byEndThenId = (a, b) => a.run.endedAt - b.run.endedAt || (a.run.runId < b.run.runId ? -1 : a.run.runId > b.run.runId ? 1 : 0);
+function backfilledProgress(before, playerId, games, privileges, discordLinked) {
+  let progress = __spreadProps(__spreadValues({}, emptyProgress()), {
+    milestones: before.milestones,
+    unlocked: before.unlocked
+  });
+  for (const game of games.slice().sort(byEndThenId))
+    progress = outcomeOf(
+      progress,
+      game.run,
+      playerId,
+      game.facts,
+      privileges
+    ).progress;
+  if (discordLinked) progress = withMilestone(progress, DISCORD_MILESTONE);
+  return __spreadProps(__spreadValues({}, withEarned(progress, privileges).progress), { backfilled: true });
+}
+function chunks(items, size) {
+  const out = [];
+  for (let i = 0; i < items.length; i += size)
+    out.push(items.slice(i, i + size));
+  return out;
+}
+function runIdsOf(nk, userId) {
+  const ids = [];
+  let cursor = "";
+  do {
+    const page = nk.storageList(userId, MY_RUNS_COLLECTION, LIST_PAGE4, cursor);
+    for (const o of page.objects || []) {
+      const runId = o.value.runId;
+      if (typeof runId === "string") ids.push(runId);
+    }
+    cursor = page.cursor || "";
+  } while (cursor !== "");
+  return ids;
+}
+function storedGamesOf(nk, userId) {
+  const runs = [];
+  for (const ids of chunks(runIdsOf(nk, userId), READ_BATCH)) {
+    const objects = nk.storageRead(
+      ids.map((key) => ({
+        collection: RUNS_COLLECTION,
+        key,
+        userId: SYSTEM_USER_ID
+      }))
+    );
+    for (const o of objects) {
+      const run = o.value;
+      if (FINISHED_STATUSES.indexOf(run.status) !== -1) runs.push(run);
+    }
+  }
+  const games = [];
+  for (const batch of chunks(runs, Math.max(1, Math.floor(READ_BATCH / 2)))) {
+    const reads = batch.flatMap(
+      (run) => run.players.map((p) => ({
+        collection: LOGS_COLLECTION,
+        key: logKey(run.runId, p.id),
+        userId: SYSTEM_USER_ID
+      }))
+    );
+    const logs = {};
+    for (const o of nk.storageRead(reads)) logs[o.key] = o.value;
+    for (const run of batch) {
+      const events = {};
+      for (const p of run.players)
+        events[p.id] = eventsOfStored(logs[logKey(run.runId, p.id)]);
+      games.push({ run, facts: factsByPlayer(run, events) });
+    }
+  }
+  return games;
+}
+function backfillPlayer(nk, userId, privileges, discordLinked) {
+  const stored = readProgress(nk, userId);
+  if (stored && stored.progress.backfilled) return false;
+  let filled = false;
+  updateProgress(nk, userId, (before) => {
+    if (before.backfilled) {
+      filled = false;
+      return before;
+    }
+    filled = true;
+    return backfilledProgress(
+      before,
+      userId,
+      storedGamesOf(nk, userId),
+      privileges,
+      discordLinked
+    );
+  });
+  return filled;
+}
+function isDone(nk) {
+  return nk.storageRead([
+    {
+      collection: BACKFILL_COLLECTION,
+      key: BACKFILL_KEY,
+      userId: SYSTEM_USER_ID
+    }
+  ]).length > 0;
+}
+function markDone(nk) {
+  nk.storageWrite([
+    {
+      collection: BACKFILL_COLLECTION,
+      key: BACKFILL_KEY,
+      userId: SYSTEM_USER_ID,
+      value: { doneAt: Date.now() },
+      permissionRead: 0,
+      permissionWrite: 0
+    }
+  ]);
+}
+var NO_COUNTS = { filled: 0, skipped: 0, failed: 0 };
+var answer = (enabled, done, counts, cursor) => JSON.stringify(__spreadProps(__spreadValues({ enabled, done }, counts), { cursor }));
+function readRunFailures(nk) {
+  const stored = nk.storageRead([
+    { collection: BACKFILL_COLLECTION, key: RUN_KEY, userId: SYSTEM_USER_ID }
+  ])[0];
+  const failures = stored ? stored.value.failures : 0;
+  return typeof failures === "number" ? failures : 0;
+}
+function writeRunFailures(nk, failures) {
+  nk.storageWrite([
+    {
+      collection: BACKFILL_COLLECTION,
+      key: RUN_KEY,
+      userId: SYSTEM_USER_ID,
+      value: { failures },
+      permissionRead: 0,
+      permissionWrite: 0
+    }
+  ]);
+}
+function fillPage(nk, logger, objects) {
+  const counts = __spreadValues({}, NO_COUNTS);
+  for (const object of objects) {
+    if (object.key !== PROFILE_KEY) continue;
+    const profile = profileOf(object.value, "");
+    try {
+      if (backfillPlayer(
+        nk,
+        object.userId,
+        profile.privileges,
+        profile.discordIdHash !== null
+      ))
+        counts.filled++;
+      else counts.skipped++;
+    } catch (e) {
+      counts.failed++;
+      logger.error(
+        "Achievement backfill: could not fill %s: %v",
+        object.userId,
+        e
+      );
+    }
+  }
+  return counts;
+}
+function parseInput(payload) {
+  const input = parsePayload(payload);
+  if (input.cursor !== void 0 && typeof input.cursor !== "string")
+    throw runtimeError(INVALID_ARGUMENT, "Invalid cursor");
+  if (input.force !== void 0 && typeof input.force !== "boolean")
+    throw runtimeError(INVALID_ARGUMENT, "force must be a boolean");
+  return {
+    cursor: input.cursor || "",
+    force: input.force === true
+  };
+}
+function rpcAdminAchievementsBackfill(ctx, logger, nk, payload) {
+  requireServer(ctx);
+  const { cursor, force } = parseInput(payload);
+  if (!readConfig(nk).achievementsEnabled)
+    return answer(false, false, NO_COUNTS, "");
+  if (cursor === "" && !force && isDone(nk))
+    return answer(true, true, NO_COUNTS, "");
+  const page = listCollectionPage(nk, PLAYER_COLLECTION, PLAYER_PAGE, cursor);
+  const counts = fillPage(nk, logger, page.objects || []);
+  const next = page.cursor || "";
+  const failures = (cursor === "" ? 0 : readRunFailures(nk)) + counts.failed;
+  if (next !== "" || failures > 0) writeRunFailures(nk, failures);
+  const done = next === "" && failures === 0;
+  if (done) markDone(nk);
+  logger.info(
+    "Achievement backfill: %d filled, %d already filled, %d failed%s",
+    counts.filled,
+    counts.skipped,
+    counts.failed,
+    done ? ", done" : ""
+  );
+  return answer(true, done, counts, next);
+}
+
+// src/achievements/reset.ts
+var PAGE = 100;
+function keepsJoker(joker, privileges, unlocked) {
+  return isSelectable(joker, { privileges, unlocked });
+}
+function rpcAdminAvatarsReset(ctx, logger, nk, payload) {
+  requireServer(ctx);
+  const input = parsePayload(payload);
+  if (input.cursor !== void 0 && typeof input.cursor !== "string")
+    throw runtimeError(INVALID_ARGUMENT, "Invalid cursor");
+  if (input.dryRun !== void 0 && typeof input.dryRun !== "boolean")
+    throw runtimeError(INVALID_ARGUMENT, "dryRun must be a boolean");
+  const dryRun = input.dryRun === true;
+  let checked = 0;
+  let jokersReset = 0;
+  const page = listCollectionPage(
+    nk,
+    PLAYER_COLLECTION,
+    PAGE,
+    input.cursor || ""
+  );
+  for (const object of page.objects || []) {
+    if (object.key !== PROFILE_KEY) continue;
+    checked++;
+    const stored = profileOf(object.value, "");
+    const unlocked = progressFor(nk, object.userId).unlocked;
+    if (keepsJoker(stored.preferredJoker, stored.privileges, unlocked)) continue;
+    jokersReset++;
+    if (dryRun) continue;
+    const profile = updateProfile(
+      nk,
+      object.userId,
+      (current) => keepsJoker(current.preferredJoker, current.privileges, unlocked) ? current : __spreadProps(__spreadValues({}, current), { preferredJoker: DEFAULT_AVATAR })
+    );
+    profileChanged(nk, object.userId, profile);
+  }
+  logger.info(
+    "Avatar reset%s: %d checked, %d jokers reset",
+    dryRun ? " (dry run)" : "",
+    checked,
+    jokersReset
+  );
+  return JSON.stringify({
+    dryRun,
+    checked,
+    jokersReset,
+    cursor: page.cursor || ""
+  });
 }
 
 // src/standing/changed.ts

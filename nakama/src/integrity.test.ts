@@ -17,6 +17,7 @@ import {
 	writeIntegrity,
 } from './integrity'
 import { beforeMatchmakerAdd, refuseMatchedGroup } from './matchmaking/gate'
+import { afterMatchmakerAdd, liveRecordsOf } from './matchmaking/queue'
 import { NotifyCode } from './notify'
 import { fakeLogger, fakeNk, playerCtx, serverCtx, settingsFor } from './testing/fake_nk'
 import { reportVanilla } from './testing/reports'
@@ -59,6 +60,17 @@ describe('the ranked queue gate', () => {
 		expect(nk.http.map((c) => c.url)).toEqual(['http://api/internal/nakama/integrity/ranked-readiness'])
 	})
 
+	it('returns the cancellation fields to clients that understand ticket refusals', () => {
+		const nk = fakeNk()
+		writeConfig(nk as any, ENFORCED)
+		writeIntegrity(nk as any, USER, verdictRecord(true, false, Date.now() - INTEGRITY_TTL_MS))
+		const ticket = ADD('ranked')
+		Object.assign(ticket.matchmakerAdd.stringProperties, { queueRefusals: '1' })
+		expect(() => beforeMatchmakerAdd(playerCtx(USER), fakeLogger, nk as any, ticket)).toThrow(
+			'queue_refused:' + JSON.stringify({ code: 'integrity_required', mods: [], reason: INTEGRITY_REQUIRED }),
+		)
+	})
+
 	it('changes nothing while not enforced', () => {
 		const nk = fakeNk()
 		reportVanilla(nk, USER)
@@ -75,13 +87,29 @@ describe('the ranked queue gate', () => {
 		expect(refuseMatchedGroup(nk as any, settingsFor(), fakeLogger, plan)).toBe(true)
 		expect(nk.notifications.map((n) => [n.userId, n.code, n.content.requeue])).toEqual([
 			['a', NotifyCode.QUEUE_CANCELLED, true],
+			['b', NotifyCode.QUEUE_CANCELLED, false],
 		])
+		expect(nk.notifications[1].content).toMatchObject({ code: 'integrity_required', modId: 'M', mode: 'std' })
 		// Casual groups never need it.
 		expect(refuseMatchedGroup(nk as any, settingsFor(), fakeLogger, { ...plan, rankedMode: '', gameMode: 'casual' })).toBe(false)
 	})
 })
 
 describe('admin_integrity_set', () => {
+	it('cancels ranked on a definite failure, leaving timeouts to admin_queue_cancel', () => {
+		const nk = fakeNk({ streamUserList: () => [{ sessionId: '' }] })
+		writeConfig(nk as any, ENFORCED)
+		for (const kind of ['ranked', 'casual']) {
+			afterMatchmakerAdd(playerCtx(USER), fakeLogger, nk as any, { matchmakerTicket: { ticket: kind } }, ADD(kind))
+		}
+		for (const reason of ['timeout', 'refused']) {
+			rpcAdminIntegritySet(serverCtx(), fakeLogger, nk as any, JSON.stringify({ userId: USER, verified: false, reason }))
+		}
+		expect(nk.notifications.map((n) => n.code)).toEqual([NotifyCode.INTEGRITY, NotifyCode.INTEGRITY, NotifyCode.QUEUE_CANCELLED])
+		expect(nk.notifications[2].content).toMatchObject({ modId: 'M', mode: 'standard', code: 'integrity_required', requeue: false })
+		expect(liveRecordsOf(nk as any, USER).map((r) => r.ticket)).toEqual(['casual'])
+	})
+
 	it('stores the verdict and tells the player', () => {
 		const nk = fakeNk()
 		rpcAdminIntegritySet(serverCtx(), fakeLogger, nk as any, JSON.stringify({ userId: USER, verified: true }))
