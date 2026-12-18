@@ -8,11 +8,10 @@
 #   docker compose -f compose.local.yml run --rm seed          # test players + a web admin login
 #   docker compose -f compose.local.yml run --rm reset         # empty both databases
 #
-# A Dev server is the `dev` profile (the API, the website and a Nakama bundle
-# that rebuilds on save) with BMP_SERVER_KIND=dev. A profile cannot change a
-# setting of Nakama, so the kind comes from the root .env; .env.example has
-# the Dev server block. Then `docker compose -f compose.local.yml up --watch`
-# restarts Nakama after each rebuild.
+# A Dev server is the `dev` profile (the API and website) with
+# BMP_SERVER_KIND=dev in the root .env (see .env.example).
+# `docker compose -f compose.local.yml up --build --watch` rebuilds and
+# restarts Nakama on save.
 #
 # Every key below has a public placeholder default. Set real values in the
 # root .env (see .env.example) before other machines can reach this server.
@@ -61,10 +60,12 @@ services:
       retries: 5
     restart: unless-stopped
 
-  # The game backend, from the committed bundle (nakama/modules/index.js).
+  # The game backend, built from nakama/src.
   # Its data is the "nakama" database; `migrate up` makes it on first start.
   nakama:
-    image: heroiclabs/nakama:3.41.0
+    build:
+      context: .
+      dockerfile: nakama/Dockerfile.bundle
     container_name: bmp-nakama
     # Longer than local.yml's shutdown_grace_sec, so lobbies get to checkpoint.
     stop_grace_period: 30s
@@ -132,7 +133,6 @@ services:
       INTERNAL_API_KEY: ${INTERNAL_API_KEY:-local-dev-internal-key}
     volumes:
       - ./nakama/local.yml:/nakama/data/local.yml:ro
-      - ./nakama/modules:/nakama/data/modules:ro
     ports:
       # Game clients. NAKAMA_BIND_ADDRESS=0.0.0.0 lets other machines in.
       - "${NAKAMA_BIND_ADDRESS:-127.0.0.1}:7350:7350"
@@ -150,28 +150,10 @@ services:
     restart: unless-stopped
     develop:
       watch:
-        # nakama-bundle (dev profile) rewrites the bundle on every save in
-        # nakama/src; `up --watch` or `watch` then restarts Nakama.
-        - path: ./nakama/modules
-          action: restart
-
-  # Dev profile: rebuilds nakama/modules/index.js on every change in
-  # nakama/src (nakama/build.mjs --watch). Its node_modules stay in the image,
-  # so the host needs no pnpm install.
-  nakama-bundle:
-    profiles: [dev]
-    build:
-      context: .
-      dockerfile: nakama/Dockerfile.bundle
-    image: bmp-local-nakama-bundle
-    container_name: bmp-nakama-bundle
-    volumes:
-      - ./nakama/src:/app/nakama/src:ro
-      - ./nakama/build.mjs:/app/nakama/build.mjs:ro
-      - ./nakama/modules:/app/nakama/modules
-      # nakama/src/server_kind.ts imports the shared rules from here.
-      - ./packages/types/src:/app/packages/types/src:ro
-    restart: unless-stopped
+        - path: ./nakama/src
+          action: rebuild
+        - path: ./packages/types/src
+          action: rebuild
 
   # Applies the API's migrations, then exits. The API waits for it.
   migrate:

@@ -1,0 +1,28 @@
+name: Nakama
+
+on:
+  pull_request:
+    paths:
+      - 'nakama/**'
+      - 'packages/types/src/**'
+      - 'package.json'
+      - 'pnpm-*.yaml'
+      - '.dockerignore'
+      - 'compose.local.yml'
+      - 'docker-compose*.yml'
+      - 'scripts/host-deploy.sh'
+      - 'scripts/host/**'
+      - '.github/workflows/nakama.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/host/test/run.sh
+      - name: Build and start Nakama from source
+        run: docker compose -f nakama/e2e/compose.e2e.yml up -d --build --wait
