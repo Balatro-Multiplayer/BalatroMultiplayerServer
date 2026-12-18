@@ -6,6 +6,7 @@ import {
 	CHALLENGE_TIMEOUT_MS,
 	LOGIN_CHALLENGE_TIMEOUT_MS,
 	MAX_OFFLINE_MS,
+	MAX_RECOVERY_ATTEMPTS,
 	OFFLINE_RETRY_MS,
 	PERIODIC_MIN_MS,
 	RANKED_READINESS_CHALLENGE_TIMEOUT_MS,
@@ -703,7 +704,7 @@ describe('launcher-integrity.service', () => {
 	})
 })
 
-describe('periodic checks while the player is offline', () => {
+describe('periodic checks and recovery', () => {
 	// Math.random 0 makes every periodic slot exactly PERIODIC_MIN_MS long.
 	beforeEach(() => {
 		vi.spyOn(Math, 'random').mockReturnValue(0)
@@ -721,6 +722,87 @@ describe('periodic checks while the player is offline', () => {
 		sendChallenge.mockClear()
 		return { service, repository }
 	}
+
+	it('renews during a readiness check, even when readiness finishes last', async () => {
+		vi.useFakeTimers()
+		const sendChallenge = makeSendChallenge()
+		const { service } = await verifiedPlayer(sendChallenge)
+		const cancel = vi.fn()
+		service.onRankedReadinessFailed(cancel)
+		await vi.advanceTimersByTimeAsync(PERIODIC_MIN_MS - 1)
+		await service.issueRankedReadinessChallenge('player1')
+		await vi.advanceTimersByTimeAsync(1)
+		const [ready, periodic] = sendChallenge.mock.calls.map(([, msg]) => msg)
+		expect(periodic.kind).toBe('periodic')
+		await service.handleChallengeResponse('player1', { challengeId: periodic.challengeId, response: 'ok' })
+		await service.handleChallengeResponse('player1', {
+			challengeId: ready.challengeId,
+			response: { launcherCurrent: true, modsCurrent: false },
+		})
+		expect(cancel).toHaveBeenCalledWith('player1', 'mods_outdated')
+		expect(service.isLauncherVerified('player1')).toBe(true)
+		await vi.advanceTimersByTimeAsync(PERIODIC_MIN_MS)
+		expect(sendChallenge.mock.lastCall?.[1].kind).toBe('periodic')
+		expect(sendChallenge.mock.lastCall?.[1].challengeId).not.toBe(periodic.challengeId)
+	})
+
+	it('readiness cannot erase a missed renewal or restore a revoked session', async () => {
+		vi.useFakeTimers()
+		const sendChallenge = makeSendChallenge()
+		const { service } = await verifiedPlayer(sendChallenge)
+		await vi.advanceTimersByTimeAsync(PERIODIC_MIN_MS + CHALLENGE_TIMEOUT_MS)
+		const expired = sendChallenge.mock.lastCall?.[1].challengeId
+		await service.issueRankedReadinessChallenge('player1')
+		const ready = sendChallenge.mock.lastCall?.[1]
+		expect(ready?.kind).toBe('ranked_readiness')
+		await service.handleChallengeResponse('player1', {
+			challengeId: ready?.challengeId,
+			response: { launcherCurrent: true, modsCurrent: true },
+		})
+		await vi.advanceTimersByTimeAsync(CHALLENGE_TIMEOUT_MS)
+		expect(service.isLauncherVerified('player1')).toBe(false)
+
+		sendChallenge.mockResolvedValueOnce('offline')
+		await vi.advanceTimersByTimeAsync(2 * OFFLINE_RETRY_MS)
+		const retry = sendChallenge.mock.lastCall?.[1]
+		expect(retry?.kind).toBe('periodic')
+		expect(retry?.challengeId).not.toBe(expired)
+		await service.handleChallengeResponse('player1', { challengeId: expired, response: 'ok' })
+		expect(service.isLauncherVerified('player1')).toBe(false)
+		await service.handleChallengeResponse('player1', { challengeId: retry?.challengeId, response: 'ok' })
+		expect(service.isLauncherVerified('player1')).toBe(true)
+	})
+
+	it('bounds recovery without repeating the failure or cancelling the queue twice', async () => {
+		vi.useFakeTimers()
+		const sendChallenge = makeSendChallenge()
+		const { service, repository } = await verifiedPlayer(sendChallenge)
+		const cancel = vi.fn()
+		service.onRankedReadinessFailed(cancel)
+		await vi.advanceTimersByTimeAsync(PERIODIC_MIN_MS + CHALLENGE_TIMEOUT_MS)
+		await service.issueRankedReadinessChallenge('player1')
+		await vi.advanceTimersByTimeAsync(CHALLENGE_TIMEOUT_MS)
+		sendChallenge.mockClear()
+		await vi.advanceTimersByTimeAsync(MAX_OFFLINE_MS)
+		expect(sendChallenge).toHaveBeenCalledTimes(MAX_RECOVERY_ATTEMPTS)
+		expect(repository.insertEvent).toHaveBeenCalledTimes(1)
+		expect(cancel).toHaveBeenCalledTimes(1)
+		expect(service.isLauncherVerified('player1')).toBe(false)
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('stops recovery on an explicit refusal', async () => {
+		vi.useFakeTimers()
+		const sendChallenge = makeSendChallenge()
+		const { service } = await verifiedPlayer(sendChallenge)
+		await vi.advanceTimersByTimeAsync(PERIODIC_MIN_MS + 2 * CHALLENGE_TIMEOUT_MS + OFFLINE_RETRY_MS)
+		await service.handleChallengeResponse('player1', {
+			challengeId: sendChallenge.mock.lastCall?.[1].challengeId,
+			refused: true,
+		})
+		expect(service.isLauncherVerified('player1')).toBe(false)
+		expect(vi.getTimerCount()).toBe(0)
+	})
 
 	it('keeps the session and checks again when a check finds the player offline', async () => {
 		vi.useFakeTimers()
