@@ -8,7 +8,9 @@
 
 import { pushToLobby } from './player/rpc'
 import { standingFor } from './standing/current'
-import type { ServerConfig } from './config'
+import { cancelSoloQueue } from './matchmaking/gate'
+import { clearMatched, liveRecordsOf } from './matchmaking/queue'
+import { readConfig, type ServerConfig } from './config'
 import { callExpress } from './express'
 import { INVALID_ARGUMENT, UNAVAILABLE, runtimeError } from './errors'
 import { notify, NotifyCode } from './notify'
@@ -165,18 +167,24 @@ export function rpcAdminIntegritySet(
 	const input = parsePayload(payload)
 	const userId = requireUserId(input)
 	if (typeof input.verified !== 'boolean') throw runtimeError(INVALID_ARGUMENT, 'verified is required')
-	writeIntegrity(
-		nk,
-		userId,
-		verdictRecord(input.verified, input.permanent === true, Date.now(), optionalString(input.reason)),
-	)
+	const verdict = verdictRecord(input.verified, input.permanent === true, Date.now(), optionalString(input.reason))
+	writeIntegrity(nk, userId, verdict)
 	notify(nk, userId, NotifyCode.INTEGRITY, 'integrity', {
 		verified: input.verified,
 		reason: optionalString(input.reason),
 		message: optionalString(input.message),
 	})
+	// Timeouts already send their own cancellation via admin_queue_cancel.
+	const config = readConfig(nk)
+	if (hasFailedVerdict(verdict) && config.integrityEnforced) {
+		for (const { modId, gameMode } of liveRecordsOf(nk, userId)) {
+			if (!gameMode.startsWith('ranked:')) continue
+			cancelSoloQueue(nk, userId, modId, gameMode.slice('ranked:'.length), { code: 'integrity_required' })
+			clearMatched(nk, modId, gameMode, [userId])
+		}
+	}
 	// A verdict moves the standing; the lobby's snapshot follows.
-	pushToLobby(nk, userId, { standing: standingFor(nk, settingsOf(ctx), userId, Date.now()).standing })
+	pushToLobby(nk, userId, { standing: standingFor(nk, settingsOf(ctx), userId, Date.now(), config).standing })
 	return JSON.stringify({})
 }
 

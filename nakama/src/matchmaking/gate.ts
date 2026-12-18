@@ -18,7 +18,7 @@ import { stampRating } from './instant_queue'
 import { blocksSoloQueue } from './group/refusal'
 import type { RefusedMember } from '../lobby/protocol'
 import type { MatchPlan } from './matched'
-import { isStandingRefusal, queueRefusalMessage, refusedMods, standingRefusal, type QueueRefusal } from './queue_refusal'
+import { queueRefusalMessage, refusedMods, standingRefusal, type QueueRefusal } from './queue_refusal'
 import { TICKET_QUERY_MESSAGES, ticketQueryRefusal } from './ticket_query'
 import { settingsOf, type ServerSettings } from '../server_kind'
 
@@ -50,6 +50,10 @@ function stringProperties(envelope: nkruntime.Envelope): { [key: string]: unknow
 
 export const IN_GROUP_QUEUE = 'You are queueing with your lobby.'
 
+function refusalView(refusal: QueueRefusal) {
+	return { code: refusal.code, mods: refusedMods(refusal), reason: queueRefusalMessage(refusal) }
+}
+
 // registerRtBefore('MatchmakerAdd'): a refused ticket fails with the reason,
 // as does one whose query reaches past its own queue (ticket_query.ts).
 // A player whose lobby is queueing as a group (matchmaking/group) is queued
@@ -66,7 +70,11 @@ export function beforeMatchmakerAdd(
 	if (unpinned) throw runtimeError(INVALID_ARGUMENT, TICKET_QUERY_MESSAGES[unpinned])
 	const ranked = props.kind === 'ranked'
 	const refused = queueRefusalFor(nk, settingsOf(ctx), ctx.userId, ranked, Date.now())
-	if (refused) throw runtimeError(PERMISSION_DENIED, queueRefusalMessage(refused))
+	if (refused) {
+		// Nakama only carries a string here. Older clients display it verbatim.
+		const view = refusalView(refused)
+		throw runtimeError(PERMISSION_DENIED, props.queueRefusals === '1' ? 'queue_refused:' + JSON.stringify(view) : view.reason)
+	}
 	const group = groupOf(nk, ctx.userId)
 	if (group && blocksSoloQueue(group.phase)) throw runtimeError(PERMISSION_DENIED, IN_GROUP_QUEUE)
 	if (ranked && readConfig(nk).integrityEnforced) checkRankedReadiness(ctx, logger, nk, ctx.userId)
@@ -114,17 +122,12 @@ export function refusedPlayers(nk: nkruntime.Nakama, settings: ServerSettings, p
 	return out
 }
 
-// Tells a solo player their ticket is gone because their standing no longer
-// lets them queue ({modId, mode} name the queue as the client does). reason
-// stays the displayable text, as on every QUEUE_CANCELLED; code and mods say
-// why in a form the client can render itself.
+// {modId, mode} name the queue as the client does.
 export function cancelSoloQueue(nk: nkruntime.Nakama, userId: string, modId: string, mode: string, refusal: QueueRefusal) {
 	notify(nk, userId, NotifyCode.QUEUE_CANCELLED, 'queue_cancelled', {
 		modId,
 		mode,
-		reason: queueRefusalMessage(refusal),
-		code: refusal.code,
-		mods: refusedMods(refusal),
+		...refusalView(refusal),
 		requeue: false,
 	})
 }
@@ -139,7 +142,7 @@ export function requeueSolos(nk: nkruntime.Nakama, plan: MatchPlan, refused: Ref
 		if (grouped.indexOf(id) !== -1) continue
 		const own = refused.filter((r) => r.userId === id)[0]
 		if (own) {
-			if (isStandingRefusal(own.refusal) || own.refusal.code === VERSION_MISMATCH) cancelSoloQueue(nk, id, plan.modId, mode, own.refusal)
+			cancelSoloQueue(nk, id, plan.modId, mode, own.refusal)
 			continue
 		}
 		notify(nk, id, NotifyCode.QUEUE_CANCELLED, 'queue_cancelled', {

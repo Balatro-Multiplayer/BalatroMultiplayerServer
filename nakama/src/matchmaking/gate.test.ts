@@ -65,9 +65,11 @@ describe('refuseMatchedGroup', () => {
 		expect(refuseMatchedGroup(nk as any, settingsFor(), fakeLogger, plan(['a', 'b', 'c'], 'std'))).toBe(true)
 		expect(nk.notifications.map((n) => [n.userId, n.code])).toEqual([
 			['a', NotifyCode.QUEUE_CANCELLED],
+			['b', NotifyCode.QUEUE_CANCELLED],
 			['c', NotifyCode.QUEUE_CANCELLED],
 		])
 		expect(nk.notifications[0].content).toMatchObject({ modId: 'M', mode: 'std', requeue: true })
+		expect(nk.notifications[1].content).toMatchObject({ code: 'access_denied', requeue: false })
 	})
 })
 
