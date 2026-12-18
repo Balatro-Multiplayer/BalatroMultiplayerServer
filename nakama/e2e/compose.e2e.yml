@@ -2,14 +2,11 @@
 # Postgres and its own ports, so it never touches a running dev server.
 #
 # A Community server: Device login with a test name, no Steam, no launcher
-# integrity check, any mods. Build the bundle first (`pnpm --filter
-# bmp-nakama-modules build`), then:
+# integrity check, any mods.
 #
-#   docker compose -f nakama/e2e/compose.e2e.yml up -d --wait
+#   docker compose -f nakama/e2e/compose.e2e.yml up -d --build --wait
 #   pnpm --filter bmp-nakama-modules test:e2e
 #   docker compose -f nakama/e2e/compose.e2e.yml down -v
-#
-# Restart it (`restart nakama`) after rebuilding the bundle.
 name: bmp-e2e
 
 services:
@@ -26,7 +23,9 @@ services:
       retries: 10
 
   nakama:
-    image: heroiclabs/nakama:3.41.0
+    build:
+      context: ../..
+      dockerfile: nakama/Dockerfile.bundle
     entrypoint:
       - /bin/sh
       - -ec
@@ -48,7 +47,6 @@ services:
           --runtime.env "EXPRESS_INTERNAL_KEY=e2e-internal-key"
     volumes:
       - ../local.yml:/nakama/data/local.yml:ro
-      - ../modules:/nakama/data/modules:ro
     ports:
       - "127.0.0.1:17350:7350"
       - "127.0.0.1:17351:7351"

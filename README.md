@@ -30,8 +30,8 @@ You can run two kinds of server (`BMP_SERVER_KIND`):
 
 - A **Community server** (the default), to self host: Postgres and Nakama.
   Players log in with Device login, so the server needs no Steam Web API key.
-  Casual, Ranked and private lobbies work; ratings stay on this server. It
-  uses the committed Nakama bundle, so you need no Node or pnpm. See
+  Casual, Ranked and private lobbies work; ratings stay on this server.
+  Docker builds the Nakama bundle, so you need no Node or pnpm. See
   [Run a Community server](#run-a-community-server).
 - A **Dev server**, for local development: the same, plus the API, the
   website, a Nakama bundle that rebuilds on save, and every dev flag allowed.
@@ -76,7 +76,7 @@ Other commands:
 ```sh
 docker compose -f compose.local.yml logs -f nakama   # follow the server log
 docker compose -f compose.local.yml down             # stop; add -v to delete all data
-git pull && docker compose -f compose.local.yml up -d   # update
+git pull && docker compose -f compose.local.yml up -d --build   # update
 ```
 
 #### Let other machines join
@@ -121,7 +121,7 @@ the tests or to work on the API or the website outside Docker.
 3. Start the server:
 
    ```sh
-   docker compose -f compose.local.yml up --watch
+   docker compose -f compose.local.yml up --build --watch
    ```
 
    This stays in the foreground and shows the logs. To run it in the
@@ -149,14 +149,13 @@ the tests or to work on the API or the website outside Docker.
 
 #### Change the Nakama code
 
-`nakama-bundle` rebuilds `nakama/modules/index.js` on every save in
-`nakama/src`, and `--watch` then restarts Nakama. Commit the rebuilt bundle
-with your `nakama/src` change: it is what the container runs. Without the
-watcher, rebuild it yourself and restart Nakama:
+Commit the TypeScript, not `nakama/modules/index.js`. Docker builds the
+bundle inside the Nakama image. With `--watch`, Compose rebuilds and
+restarts Nakama when you save a file in `nakama/src` or `packages/types/src`.
+Without the watcher, run:
 
 ```sh
-pnpm --filter bmp-nakama-modules build
-docker compose -f compose.local.yml restart nakama
+docker compose -f compose.local.yml up -d --build nakama
 ```
 
 The bundle must stay one plain script (no exports, not minified): Nakama finds
