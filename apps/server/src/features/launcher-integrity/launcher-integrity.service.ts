@@ -16,6 +16,7 @@ import {
 	LOGIN_CHALLENGE_TIMEOUT_MS,
 	MAX_CONSECUTIVE_TIMEOUTS,
 	MAX_OFFLINE_MS,
+	MAX_RECOVERY_ATTEMPTS,
 	OFFLINE_RETRY_MS,
 	PERIODIC_MAX_MS,
 	PERIODIC_MIN_MS,
@@ -150,7 +151,7 @@ export function createLauncherIntegrityService(
 	// Called right after a Ranked queue join (Nakama's queue hook, through
 	// /internal/nakama/integrity/ranked-readiness) - fire-and-forget from that call site,
 	// the eventual outcome arrives asynchronously through
-	// handleChallengeResponse/handleChallengeTimeout below, same as every
+	// handleChallengeResponse/handleMissedChallenge below, same as every
 	// other challenge kind.
 	async function issueRankedReadinessChallenge(
 		playerId: string,
@@ -161,7 +162,7 @@ export function createLauncherIntegrityService(
 	function getOrCreateSession(playerId: string): IntegritySession {
 		let session = integritySessions.get(playerId)
 		if (!session) {
-			session = { playerId, launcherVerified: false, launcherRefused: false }
+			session = { playerId, launcherVerified: false }
 			integritySessions.set(playerId, session)
 		}
 		return session
@@ -176,6 +177,8 @@ export function createLauncherIntegrityService(
 		if (!session) return
 		if (session.activeChallenge)
 			clearTimeout(session.activeChallenge.timeoutTimer)
+		if (session.readinessChallenge)
+			clearTimeout(session.readinessChallenge.timeoutTimer)
 		if (session.nextChallengeTimer) clearTimeout(session.nextChallengeTimer)
 		integritySessions.delete(playerId)
 	}
@@ -197,9 +200,13 @@ export function createLauncherIntegrityService(
 	): Promise<void> {
 		if (!strategy) return
 		const session = getOrCreateSession(playerId)
-		if (session.activeChallenge) return // one outstanding challenge per player at a time
+		// Readiness and session renewal have independent deadlines and verdicts.
+		const slot =
+			kind === 'ranked_readiness' ? 'readinessChallenge' : 'activeChallenge'
+		if (session[slot]) return
 
 		const issuance = await strategy.issue(playerId, kind)
+		if (integritySessions.get(playerId) !== session || session[slot]) return
 		const challengeId = randomUUID()
 
 		// login and ranked_readiness get a longer allowance than periodic --
@@ -212,11 +219,11 @@ export function createLauncherIntegrityService(
 					? RANKED_READINESS_CHALLENGE_TIMEOUT_MS
 					: CHALLENGE_TIMEOUT_MS
 		const timeoutTimer = setTimeout(() => {
-			void handleChallengeTimeout(playerId, challengeId)
+			void handleMissedChallenge(playerId, challengeId, 'timeout')
 		}, timeoutMs)
 		timeoutTimer.unref()
 
-		session.activeChallenge = { challengeId, kind, issuance, timeoutTimer }
+		session[slot] = { challengeId, kind, issuance, timeoutTimer }
 
 		const sent = await sendChallenge(playerId, {
 			type: 'issued',
@@ -226,34 +233,26 @@ export function createLauncherIntegrityService(
 			algorithm: issuance.algorithm,
 			expiresAt: issuance.expiresAt,
 		})
-		if (sent === CHALLENGE_OFFLINE) handleChallengeUndelivered(playerId, challengeId)
-		else session.offlineSince = undefined
+		if (session[slot]?.challengeId !== challengeId) return
+		if (sent === CHALLENGE_OFFLINE)
+			await handleMissedChallenge(playerId, challengeId, 'offline')
+		else if (kind !== 'ranked_readiness') session.offlineSince = undefined
 	}
 
-	// A challenge that found the player's socket closed. Nobody could answer
-	// it, so it is neither a pass nor a failure: drop it without an integrity
-	// event or a verdict change, and keep a verified player's check session so
-	// the next slot can check again once the socket reopens. Anything else
-	// (unverified, or offline for too long) ends the session.
-	function handleChallengeUndelivered(
-		playerId: string,
-		challengeId: string,
-	): void {
-		const session = integritySessions.get(playerId)
-		if (session?.activeChallenge?.challengeId !== challengeId) return
-		clearTimeout(session.activeChallenge.timeoutTimer)
-		session.activeChallenge = undefined
-
-		const now = Date.now()
-		session.offlineSince ??= now
-		if (
-			!session.launcherVerified ||
-			now - session.offlineSince > MAX_OFFLINE_MS
-		) {
-			clearSession(playerId)
-			return
-		}
-		scheduleNextPeriodicChallenge(playerId, OFFLINE_RETRY_MS)
+	// Only the first answer, timeout or delivery failure can resolve an ID.
+	function takeChallenge(
+		session: IntegritySession,
+		id: string,
+	): IntegrityChallenge | undefined {
+		const slot =
+			session.readinessChallenge?.challengeId === id
+				? 'readinessChallenge'
+				: 'activeChallenge'
+		const challenge = session[slot]
+		if (challenge?.challengeId !== id) return
+		clearTimeout(challenge.timeoutTimer)
+		session[slot] = undefined
+		return challenge
 	}
 
 	// Nakama session start (/internal/nakama/integrity/session-start) -- issues the login
@@ -278,41 +277,29 @@ export function createLauncherIntegrityService(
 		await issueChallenge(playerId, 'login')
 	}
 
-	function scheduleNextPeriodicChallenge(
-		playerId: string,
-		delayMs: number = randomJitterMs(),
+	function scheduleChallenge(
+		session: IntegritySession,
+		kind: 'login' | 'periodic',
+		delayMs: number,
 	): void {
-		if (!strategy) return
-		const session = integritySessions.get(playerId)
-		if (!session?.launcherVerified) return
-
+		if (integritySessions.get(session.playerId) !== session) return
+		clearTimeout(session.nextChallengeTimer)
 		const timer = setTimeout(() => {
-			void issueChallenge(playerId, 'periodic')
+			void issueChallenge(session.playerId, kind)
 		}, delayMs)
 		timer.unref()
 		session.nextChallengeTimer = timer
 	}
 
-	// Shared terminal path for "this challenge did not resolve cleanly",
-	// whichever way it happened (wrong response, timeout, or a refusal --
-	// login or periodic, doesn't matter, see handleChallengeResponse).
-	// `wasVerifiedBefore` is kept as a parameter since every call site already
-	// computes it and it remains useful context for the audit trail, even
-	// though it doesn't change what happens here.
-	//
-	// Deliberately does NOT disconnect the player -- only clears
-	// launcherVerified, which is all Nakama's Ranked queue guard actually
-	// checks. Casual play, private lobbies, chat, etc. are
-	// untouched by a failed/refused/timed-out challenge. This is what makes
-	// the check non-punitive for anyone who simply isn't running through the
-	// real launcher (Casual players, a manual game launch, ClaudeControl-driven
-	// testing) instead of the forced rejoin a kick would otherwise require.
+	// Revocation costs Ranked eligibility, not the player's connection.
 	async function failIntegrity(
-		playerId: string,
+		session: IntegritySession,
 		kind: ChallengeKind,
-		wasVerifiedBefore: boolean,
 		reason: LauncherIntegrityFailureReason,
 	): Promise<void> {
+		const { playerId } = session
+		session.launcherVerified = false
+		clearTimeout(session.nextChallengeTimer)
 		await repository.insertEvent(playerId, kind, reason).catch((err) => {
 			console.error(
 				'[launcher-integrity] Failed to record integrity event:',
@@ -320,11 +307,7 @@ export function createLauncherIntegrityService(
 			)
 		})
 
-		const session = integritySessions.get(playerId)
-		if (!session) return
-
-		session.launcherVerified = false
-		session.launcherRefused = true
+		if (integritySessions.get(playerId) !== session) return
 		const message = reason === 'timeout' ? TIMEOUT_MESSAGE : FAILED_MESSAGE
 
 		await sendChallenge(playerId, {
@@ -332,6 +315,7 @@ export function createLauncherIntegrityService(
 			reason,
 			message: message,
 		}).catch(() => {})
+		if (integritySessions.get(playerId) !== session) return
 		await reportVerdict(playerId, {
 			verified: false,
 			permanent: false,
@@ -340,35 +324,47 @@ export function createLauncherIntegrityService(
 		})
 	}
 
-	// Fired by the setTimeout armed in issueChallenge -- looks the challenge up
-	// itself since the timer only closes over playerId/challengeId.
-	async function handleChallengeTimeout(
+	function scheduleRecovery(
+		session: IntegritySession,
+		kind: 'login' | 'periodic',
+	): void {
+		const remaining = session.recoveryAttemptsLeft ?? MAX_RECOVERY_ATTEMPTS
+		if (remaining === 0) return
+		session.recoveryAttemptsLeft = remaining - 1
+		scheduleChallenge(session, kind, OFFLINE_RETRY_MS)
+	}
+
+	async function handleMissedChallenge(
 		playerId: string,
 		challengeId: string,
+		reason: 'timeout' | 'offline',
 	): Promise<void> {
 		const session = integritySessions.get(playerId)
-		if (
-			!session?.activeChallenge ||
-			session.activeChallenge.challengeId !== challengeId
-		)
-			return
-
-		const { kind } = session.activeChallenge
-		session.activeChallenge = undefined
+		if (!session) return
+		const active = takeChallenge(session, challengeId)
+		if (!active) return
+		const { kind } = active
 
 		if (kind === 'ranked_readiness') {
-			// Deliberately not failIntegrity() - that mutates
-			// launcherVerified, which gates the separate login/periodic
-			// identity handshake (see isLauncherVerified()'s doc comment).
-			// A readiness challenge timing out is a different concept and
-			// shouldn't also block a future queue attempt through that
-			// unrelated gate - see handleRankedReadinessResponse's own
-			// comment for the same reasoning applied to its other failure
-			// paths.
-			console.warn(
-				`[launcher-integrity] ranked_readiness challenge timed out for player ${playerId}`,
-			)
 			rankedReadinessFailureHandler?.(playerId, 'verification_timeout')
+			return
+		}
+
+		// Already revoked: retry quietly, without another audit event or popup.
+		if (session.recoveryAttemptsLeft !== undefined) {
+			scheduleRecovery(session, kind)
+			return
+		}
+
+		if (reason === 'offline') {
+			const now = Date.now()
+			session.offlineSince ??= now
+			if (
+				!session.launcherVerified ||
+				now - session.offlineSince > MAX_OFFLINE_MS
+			)
+				clearSession(playerId)
+			else scheduleChallenge(session, kind, OFFLINE_RETRY_MS)
 			return
 		}
 
@@ -387,11 +383,16 @@ export function createLauncherIntegrityService(
 		}
 
 		session.consecutiveTimeouts = 0
-		const wasVerifiedBefore = session.launcherVerified
-		await failIntegrity(playerId, kind, wasVerifiedBefore, 'timeout')
+		// Revocation cancels the queue itself. Its pending check must not
+		// cancel a later ticket or send a second timeout.
+		if (session.readinessChallenge)
+			takeChallenge(session, session.readinessChallenge.challengeId)
+		await failIntegrity(session, kind, 'timeout')
+		if (integritySessions.get(playerId) !== session) return
 		// The player may be waiting in a Ranked queue that the failed verdict
 		// alone would not remove: cancel it so the client leaves and says why.
 		rankedReadinessFailureHandler?.(playerId, 'verification_timeout')
+		scheduleRecovery(session, kind)
 	}
 
 	// The player's answer, relayed by /internal/nakama/integrity/answer.
@@ -401,27 +402,20 @@ export function createLauncherIntegrityService(
 	): Promise<void> {
 		if (!strategy) return
 		const session = integritySessions.get(playerId)
-		const active = session?.activeChallenge
-		if (!session || !active) return
-		if (
-			typeof payload.challengeId !== 'string' ||
-			payload.challengeId !== active.challengeId
-		)
-			return
-
-		clearTimeout(active.timeoutTimer)
-		session.activeChallenge = undefined
-		session.consecutiveTimeouts = 0
+		if (!session || typeof payload.challengeId !== 'string') return
+		const active = takeChallenge(session, payload.challengeId)
+		if (!active) return
 
 		if (active.kind === 'ranked_readiness') {
-			await handleRankedReadinessResponse(playerId, active, payload)
+			await handleRankedReadinessResponse(session, active, payload)
 			return
 		}
 
-		const wasVerifiedBefore = session.launcherVerified
+		session.consecutiveTimeouts = 0
+		session.recoveryAttemptsLeft = undefined
 
 		if (payload.refused === true) {
-			await failIntegrity(playerId, active.kind, wasVerifiedBefore, 'refused')
+			await failIntegrity(session, active.kind, 'refused')
 			return
 		}
 
@@ -430,18 +424,13 @@ export function createLauncherIntegrityService(
 			active.issuance,
 			payload.response,
 		)
+		if (integritySessions.get(playerId) !== session) return
 		if (!ok) {
-			await failIntegrity(
-				playerId,
-				active.kind,
-				wasVerifiedBefore,
-				'wrong_response',
-			)
+			await failIntegrity(session, active.kind, 'wrong_response')
 			return
 		}
 
 		session.launcherVerified = true
-		session.launcherRefused = false
 
 		// Tells the mod it actually passed, not just that it answered - see
 		// MPAPI's networking/connection.lua and anticheat/launcher_channel.lua.
@@ -458,15 +447,16 @@ export function createLauncherIntegrityService(
 			challengeId: active.challengeId,
 			kind: active.kind,
 		}).catch(() => {})
+		if (integritySessions.get(playerId) !== session) return
 		await reportVerdict(playerId, { verified: true, permanent: false })
 
-		scheduleNextPeriodicChallenge(playerId)
+		scheduleChallenge(session, 'periodic', randomJitterMs())
 	}
 
 	// Split out of handleChallengeResponse (branched there before this kind
 	// ever reaches the login/periodic-specific logic below it) since its
 	// outcome handling is entirely different: no launcherVerified mutation
-	// (see the ranked_readiness branch of handleChallengeTimeout above for
+	// (see the ranked_readiness branch of handleMissedChallenge above for
 	// why), no 'verified'/'failed' publish on the challenge topic. A refusal,
 	// a failed base signature verification, or an unusable response shape all
 	// conservatively map to 'launcher_outdated' - the broader,
@@ -474,10 +464,11 @@ export function createLauncherIntegrityService(
 	// ("update BET") rather than guessing which specific thing actually
 	// went wrong when there's no real verdict to read.
 	async function handleRankedReadinessResponse(
-		playerId: string,
+		session: IntegritySession,
 		active: IntegrityChallenge,
 		payload: { response?: unknown; refused?: unknown },
 	): Promise<void> {
+		const { playerId } = session
 		if (payload.refused === true) {
 			console.warn(
 				`[launcher-integrity] ranked_readiness refused for player ${playerId}`,
@@ -489,6 +480,7 @@ export function createLauncherIntegrityService(
 		const ok = strategy
 			? await strategy.verify(playerId, active.issuance, payload.response)
 			: false
+		if (integritySessions.get(playerId) !== session) return
 		if (!ok) {
 			console.warn(
 				`[launcher-integrity] ranked_readiness verification failed for player ${playerId}`,
