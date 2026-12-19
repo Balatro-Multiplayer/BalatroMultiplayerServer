@@ -332,6 +332,19 @@ describe('reporting results', () => {
 		expect(step.lobby.game.settleFrom).toBe(12_000)
 	})
 
+	it('cancels the game when a grace runs out with nobody connected, whatever was reported', () => {
+		let lobby = started('a', 'b')
+		lobby = disconnect(lobby, 'b', 'b-s1', 1000).lobby
+		lobby = report(lobby, 'a', places('a', 'b'), 2000).lobby
+		lobby = disconnect(lobby, 'a', 'a-s1', 3000).lobby
+		const step = tick(lobby, 1000 + 10_000)
+		expect(saved(step)?.run.status).toBe('abandoned')
+		expect(saved(step)?.run.placements).toEqual([])
+		expect(step.out.filter((o) => o.kind === 'forfeited')).toEqual([])
+		expect(step.lobby.game.started).toBeNull()
+		expect(step.lobby.closed).toBe(true)
+	})
+
 	it('holds a pending run open past the result clock after a player leaves', () => {
 		let lobby = started('a', 'b')
 		lobby = leave(lobby, 'a').lobby

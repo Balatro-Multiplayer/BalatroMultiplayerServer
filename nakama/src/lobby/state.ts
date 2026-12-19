@@ -10,6 +10,7 @@ import { type LobbyKind, lobbyKindOf } from '../review/ranked'
 import { replayTailOf } from './active'
 import { withPresence } from './presence'
 import { CATCH_UP_LIMIT_REASON } from './catch_up'
+import { finishGame } from '../actions/results'
 import { setupOf, setupView } from '../actions/setup'
 import {
 	endGroup,
@@ -523,8 +524,8 @@ export function close(lobby: Lobby): Step {
 // A lobby nobody is connected to any more is closed straight away rather than
 // waiting out every player's grace period -- unless its group is away, which
 // is everyone gone on purpose. A started match waits instead: every seat left
-// is away, and tick evicts each one when its grace runs out, which closes the
-// lobby with the last. Until then a seat that rejoins gets the match back.
+// is away, and tick cancels it when the first grace runs out. Until then a
+// seat that rejoins gets the match back.
 function closeIfAbandoned(step: Step): Step {
 	const lobby = step.lobby
 	if (lobby.closed || isParked(lobby) || lobby.game.started) return step
@@ -808,8 +809,12 @@ export function tick(lobby: Lobby, now: number): Step {
 		const graceRanOut = !parked && awaySince !== null && now - awaySince >= lobby.graceMs
 		if (graceRanOut || catchUpLimitReached(lobby, current, now)) {
 			const started = step.lobby.game.started
+			const inGame = started?.players.some((q) => q.id === p.id) ?? false
+			// Nobody is connected to see this seat time out, so it is nobody's forfeit:
+			// the match is cancelled, and the lobby closes with the seat's removal.
+			const cancelled = inGame && graceRanOut && !step.lobby.players.some((q) => q.awaySince === null)
 			const forfeited: Outbound[] =
-				started && started.players.some((q) => q.id === p.id)
+				started && inGame && !cancelled
 					? [{ kind: 'forfeited', userId: p.id, runId: started.runId, code: lobby.code, at: now, lobbyKind: lobbyKindOf(lobby) }]
 					: []
 			const timedOut = withPresence(step.lobby, {
@@ -817,12 +822,15 @@ export function tick(lobby: Lobby, now: number): Step {
 				kind: graceRanOut ? 'timed_out' : 'catch_up_limit',
 				at: now,
 			})
-			const removed = remove(timedOut, p.id, 'player_left', 'member_disconnected')
+			const ended = cancelled
+				? finishGame(timedOut, now, { status: 'abandoned', announce: false })
+				: { lobby: timedOut, out: [] }
+			const removed = remove(ended.lobby, p.id, 'player_left', 'member_disconnected')
 			const marked =
 				forfeited.length > 0 && started
 					? { ...removed.lobby, forfeitedSeats: { ...(removed.lobby.forfeitedSeats || {}), [p.id]: started.runId } }
 					: removed.lobby
-			step = { lobby: marked, out: step.out.concat(forfeited, removed.out, toldAndKicked(step.lobby, current, graceRanOut)) }
+			step = { lobby: marked, out: step.out.concat(forfeited, ended.out, removed.out, toldAndKicked(step.lobby, current, graceRanOut)) }
 		}
 	}
 	return step
