@@ -11,7 +11,7 @@ BMP_DEPLOY="$REPO/scripts/host/bmp-deploy"
 HOST_DEPLOY="$REPO/scripts/host-deploy.sh"
 SHA=0123456789abcdef0123456789abcdef01234567
 
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/bmp-deploy.XXXXXX")" || exit 1
 trap 'rm -rf "$WORK"' EXIT
 
 pass=0
@@ -70,9 +70,9 @@ make_tarball() { # make_tarball <dir-with-tree> <out-file>
 new_tree() { # a fresh checkout of the "new commit"
 	local t="$WORK/newtree"
 	rm -rf "$t"
-	mkdir -p "$t/scripts" "$t/nakama/modules" "$t/nginx" "$t/apps/server" "$t/packages/internal/src"
+	mkdir -p "$t/scripts" "$t/nakama/src" "$t/nginx" "$t/apps/server" "$t/packages/internal/src"
 	echo "version: new" >"$t/docker-compose.yml"
-	echo "new bundle" >"$t/nakama/modules/index.js"
+	echo "new source" >"$t/nakama/src/main.ts"
 	echo "new prod" >"$t/nakama/prod.yml"
 	echo "upstream api-green" >"$t/nginx/upstream.conf"
 	echo "public stub" >"$t/packages/internal/src/index.ts"
@@ -95,7 +95,7 @@ STUB
 new_root() { # a fresh host folder holding the old copy plus state
 	local r="$WORK/root"
 	rm -rf "$r"
-	mkdir -p "$r/nakama/modules" "$r/nginx" "$r/apps/server" "$r/packages/internal/src" "$r/data/pg" "$r/backups" "$r/logs"
+	mkdir -p "$r/nakama/src" "$r/nakama/modules" "$r/nginx" "$r/apps/server" "$r/packages/internal/src" "$r/data/pg" "$r/backups" "$r/logs"
 	echo "SECRET=1" >"$r/.env"
 	echo "API_SECRET=1" >"$r/apps/server/.env"
 	echo "dbfile" >"$r/data/pg/base"
@@ -103,7 +103,8 @@ new_root() { # a fresh host folder holding the old copy plus state
 	echo "upstream api-blue" >"$r/nginx/upstream.conf"
 	echo "private strategy" >"$r/packages/internal/src/challenge-strategy.ts"
 	echo "private index" >"$r/packages/internal/src/index.ts"
-	echo "old bundle" >"$r/nakama/modules/index.js"
+	echo "old source" >"$r/nakama/src/main.ts"
+	echo "legacy bundle" >"$r/nakama/modules/index.js"
 	echo "old prod" >"$r/nakama/prod.yml"
 	echo "oldsha" >"$r/DEPLOYED_COMMIT"
 	echo "old compose local" >"$r/compose.local.yml"
@@ -147,7 +148,7 @@ rm "$NEWTREE/scripts/host-deploy.sh"
 make_tarball "$NEWTREE" "$TARBALLS/$SHA"
 out="$(full_deploy full)"
 assert_eq "tarball without host-deploy.sh is refused" 1 "$?"
-assert_eq "refused tarball does not touch the folder" "old bundle" "$(cat "$ROOT/nakama/modules/index.js")"
+assert_eq "refused tarball does not touch the folder" "old source" "$(cat "$ROOT/nakama/src/main.ts")"
 
 setup_deploy
 out="$(full_deploy full)"
@@ -155,7 +156,7 @@ code=$?
 assert_eq "full deploy succeeds" 0 "$code"
 assert_eq "full deploy runs host-deploy full" "host-deploy full" "$(cat "$HOST_DEPLOY_LOG")"
 assert_eq "DEPLOYED_COMMIT written" "$SHA" "$(cat "$ROOT/DEPLOYED_COMMIT")"
-assert_eq "tracked file updated" "new bundle" "$(cat "$ROOT/nakama/modules/index.js")"
+assert_eq "Nakama source updated" "new source" "$(cat "$ROOT/nakama/src/main.ts")"
 assert_eq "new file added" "new code" "$(cat "$ROOT/apps/server/main.ts")"
 assert_eq ".env untouched" "SECRET=1" "$(cat "$ROOT/.env")"
 assert_eq "apps/server/.env untouched" "API_SECRET=1" "$(cat "$ROOT/apps/server/.env")"
@@ -173,7 +174,7 @@ assert_eq "private internal package kept" "private strategy" "$(cat "$ROOT/packa
 assert_eq "private internal index kept" "private index" "$(cat "$ROOT/packages/internal/src/index.ts")"
 assert_eq "one backup written" 1 "$(find "$WORK/backups" -name '*.tar.gz' | wc -l)"
 backup="$(find "$WORK/backups" -name '*.tar.gz' | head -1)"
-assert_eq "backup holds the old bundle" "old bundle" "$(tar -xzOf "$backup" nakama/modules/index.js)"
+assert_eq "backup holds the old source" "old source" "$(tar -xzOf "$backup" nakama/src/main.ts)"
 assert_eq "backup excludes secrets" "" "$(tar -tzf "$backup" | grep -E '(^|/)\.env(\.local|\.production|\..*\.local)?$')"
 assert_contains "backup holds the old .env.example" ".env.example" "$(tar -tzf "$backup")"
 
@@ -187,7 +188,7 @@ assert_eq "failing host-deploy keeps DEPLOYED_COMMIT" oldsha "$(cat "$ROOT/DEPLO
 # Web deploy: leaves nakama/ alone and warns while it differs.
 setup_deploy
 out="$(full_deploy web)"
-assert_eq "web deploy leaves the Nakama bundle" "old bundle" "$(cat "$ROOT/nakama/modules/index.js")"
+assert_eq "web deploy leaves the Nakama source" "old source" "$(cat "$ROOT/nakama/src/main.ts")"
 assert_eq "web deploy leaves nakama/prod.yml" "old prod" "$(cat "$ROOT/nakama/prod.yml")"
 assert_eq "web deploy still copies other code" "new code" "$(cat "$ROOT/apps/server/main.ts")"
 assert_eq "web deploy writes DEPLOYED_COMMIT" "$SHA" "$(cat "$ROOT/DEPLOYED_COMMIT")"
@@ -209,7 +210,7 @@ assert_contains "web deploy warns when nakama/ changed" "WARNING: nakama/ change
 setup_deploy
 cp -r "$NEWTREE/nakama/." "$ROOT/nakama/"
 out="$(full_deploy web)"
-assert_not_contains "web deploy is quiet when nakama/ is the same" "WARNING" "$out"
+assert_not_contains "web deploy ignores a leftover legacy bundle" "WARNING" "$out"
 setup_deploy
 out="$(full_deploy full)"
 assert_not_contains "full deploy gives no nakama warning" "WARNING" "$out"
@@ -242,7 +243,7 @@ assert_contains "status prints api health" "api: ok" "$out"
 assert_contains "status prints web health" "web: ok" "$out"
 assert_not_contains "status changes nothing" " up " "$(cat "$FAKE_DOCKER_LOG")"
 assert_not_contains "status does not restart" "restart" "$(cat "$FAKE_DOCKER_LOG")"
-assert_eq "status leaves the folder alone" "old bundle" "$(cat "$ROOT/nakama/modules/index.js")"
+assert_eq "status leaves the folder alone" "old source" "$(cat "$ROOT/nakama/src/main.ts")"
 
 # --- host-deploy.sh ---------------------------------------------------------------
 
@@ -271,7 +272,7 @@ setup_hd
 out="$(run_hd full)"
 assert_eq "host-deploy full succeeds" 0 "$?"
 log="$(cat "$FAKE_DOCKER_LOG")"
-assert_contains "full recreates nakama" "up -d --no-deps --force-recreate nakama" "$log"
+assert_contains "full builds and recreates nakama" "up -d --build --no-deps --force-recreate nakama" "$log"
 assert_contains "full uses the balatro overlay" "docker-compose.balatro.yml" "$log"
 assert_contains "full swaps the api with the overlay" "color-swap overlay=docker-compose.balatro.yml" "$log"
 assert_contains "full builds web" "build web" "$log"

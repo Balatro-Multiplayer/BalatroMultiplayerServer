@@ -39,8 +39,8 @@ die() {
 #   /DEPLOYED_COMMIT          written by this script after a good deploy
 #   /DEPLOYED_NAKAMA_COMMIT   written by a full deploy: the commit whose nakama/
 #                             the running Nakama container uses
-#   /nakama/                  (web deploy only) Nakama bind-mounts these files;
-#                             only a full deploy, which restarts it, changes them
+#   /nakama/                  (web deploy only) Only a full deploy rebuilds
+#                             Nakama and updates its mounted prod.yml
 #   /nginx/upstream.conf      tracked, but deploy-color-swap.sh rewrites it on
 #                             every cutover: it names the live API color
 #   /packages/internal/       a private package replaces this public stub at
@@ -144,7 +144,8 @@ if [ "$ACTION" = web ]; then
 	# A web deploy leaves nakama/ as it is, so the running Nakama keeps the files
 	# it started with and the difference stays visible until a full deploy.
 	EXCLUDES+=(--exclude='/nakama/')
-	if ! diff -rq "$ROOT/nakama" "$TMP/new/nakama" >/dev/null 2>&1; then
+	# Older installs still have modules/index.js because the copy never deletes.
+	if ! diff -rq -x modules "$ROOT/nakama" "$TMP/new/nakama" >/dev/null 2>&1; then
 		log "WARNING: nakama/ changed between the server folder (commit $(nakama_commit)) and $SHA."
 		log "WARNING: a Web deploy does not restart Nakama. Run a Full deploy to apply it."
 	fi

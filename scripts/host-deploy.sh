@@ -68,8 +68,8 @@ container_healthy() {
 log "mode: $MODE"
 
 if [ "$MODE" = full ]; then
-	log "step 1: recreate Nakama"
-	"${COMPOSE[@]}" up -d --no-deps --force-recreate nakama
+	log "step 1: build and recreate Nakama"
+	"${COMPOSE[@]}" up -d --build --no-deps --force-recreate nakama
 	log "waiting for Nakama health"
 	wait_for "Nakama" container_healthy bmp-nakama
 fi

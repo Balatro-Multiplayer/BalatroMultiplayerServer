@@ -24,7 +24,9 @@ services:
   # come from the root .env -- the entrypoint refuses to start without them.
   # compose.local.yml (Community and Dev servers) runs it with local.yml.
   nakama:
-    image: heroiclabs/nakama:3.41.0
+    build:
+      context: .
+      dockerfile: nakama/Dockerfile.bundle
     container_name: bmp-nakama
     # Longer than prod.yml's shutdown_grace_sec, so lobbies get to checkpoint.
     stop_grace_period: 30s
@@ -89,7 +91,6 @@ services:
       MODERATION_REMOTE: ${MODERATION_REMOTE:-on}
     volumes:
       - ./nakama/prod.yml:/nakama/data/prod.yml:ro
-      - ./nakama/modules:/nakama/data/modules:ro
     ports:
       # The console, for an SSH tunnel only.
       - "127.0.0.1:7351:7351"
