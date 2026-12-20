@@ -332,10 +332,9 @@ describe('reporting results', () => {
 		expect(step.lobby.game.settleFrom).toBe(12_000)
 	})
 
-	it('cancels the game when a grace runs out with nobody connected, whatever was reported', () => {
+	it('cancels the game when a grace runs out with nobody connected and nothing reported', () => {
 		let lobby = started('a', 'b')
 		lobby = disconnect(lobby, 'b', 'b-s1', 1000).lobby
-		lobby = report(lobby, 'a', places('a', 'b'), 2000).lobby
 		lobby = disconnect(lobby, 'a', 'a-s1', 3000).lobby
 		const step = tick(lobby, 1000 + 10_000)
 		expect(saved(step)?.run.status).toBe('abandoned')
@@ -343,6 +342,21 @@ describe('reporting results', () => {
 		expect(step.out.filter((o) => o.kind === 'forfeited')).toEqual([])
 		expect(step.lobby.game.started).toBeNull()
 		expect(step.lobby.closed).toBe(true)
+	})
+
+	it('keeps a reported win when the winner drops or leaves and the loser then times out', () => {
+		let reported = started('a', 'b')
+		reported = disconnect(reported, 'b', 'b-s1', 1000).lobby
+		reported = report(reported, 'a', places('a', 'b'), 2000).lobby
+		const gone = [disconnect(reported, 'a', 'a-s1', 3000).lobby, leave(reported, 'a', 3000).lobby]
+		for (const lobby of gone) {
+			const step = tick(lobby, 1000 + 10_000)
+			expect(saved(step)).toBeUndefined()
+			expect(step.out.filter((o) => o.kind === 'forfeited').map((o) => o.userId)).toEqual(['b'])
+			const settled = saved(settle(step.lobby, 1000 + 10_000))
+			expect(settled?.run.status).toBe('partial')
+			expect(settled?.run.placements).toEqual(places('a', 'b'))
+		}
 	})
 
 	it('holds a pending run open past the result clock after a player leaves', () => {

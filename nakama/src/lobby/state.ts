@@ -812,7 +812,12 @@ export function tick(lobby: Lobby, now: number): Step {
 			const inGame = started?.players.some((q) => q.id === p.id) ?? false
 			// Nobody is connected to see this seat time out, so it is nobody's forfeit:
 			// the match is cancelled, and the lobby closes with the seat's removal.
-			const cancelled = inGame && graceRanOut && !step.lobby.players.some((q) => q.awaySince === null)
+			// A result already reported stands instead, or staying away would void a loss.
+			const cancelled =
+				inGame &&
+				graceRanOut &&
+				step.lobby.game.reportOrder.length === 0 &&
+				!step.lobby.players.some((q) => q.awaySince === null)
 			const forfeited: Outbound[] =
 				started && inGame && !cancelled
 					? [{ kind: 'forfeited', userId: p.id, runId: started.runId, code: lobby.code, at: now, lobbyKind: lobbyKindOf(lobby) }]
