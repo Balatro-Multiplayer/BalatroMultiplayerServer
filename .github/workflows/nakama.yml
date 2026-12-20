@@ -18,6 +18,28 @@ permissions:
   contents: read
 
 jobs:
+  pvp-map:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack pnpm install --frozen-lockfile --filter bmp-nakama-modules
+      - name: Check 1v1 referee examples against the PR base
+        run: |
+          # First parent of GitHub's PR merge commit is the base branch.
+          map=nakama/src/pvp/RULES.md
+          base_map=$(git ls-tree --name-only HEAD^1 -- "$map")
+          if [ -n "$base_map" ]; then
+            export PVP_MAP_BASE="$RUNNER_TEMP/base-rules.md"
+            git show "HEAD^1:$map" > "$PVP_MAP_BASE"
+          fi
+          corepack pnpm --filter bmp-nakama-modules pvp:map
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -24,6 +24,7 @@ import { clearMatched } from '../matchmaking/queue'
 import { hasPlayerAnswer, releaseGroups } from './group_queue'
 import { answerGroupSignal, isGroupSignal } from './group_signals'
 import { type RelayStep, action } from './relay'
+import { observeStep, type Shadow } from '../pvp/shadow'
 import { almanacTick } from './almanac'
 import { sharedRulesTick } from './shared_rules'
 import { catchUpLimitMsFor } from './catch_up'
@@ -85,6 +86,7 @@ const MAX_MESSAGE_BYTES = 64 * 1024
 
 export interface LobbyMatchState extends nkruntime.MatchState {
 	lobby: Lobby
+	shadow?: Shadow
 	// userId -> the presence currently attached.
 	presences: { [userId: string]: nkruntime.Presence }
 	// Player info from matchJoinAttempt's metadata, consumed by matchJoin
@@ -177,12 +179,26 @@ function apply(
 		dispatcher.matchLabelUpdate(label)
 	}
 
+	// All official effects have already run. A failed observer (including its
+	// logger) drops out until another game starts; it cannot reject the step.
+	const next = { ...state, lobby: step.lobby, presences, label }
+	const enabled = ctx.env?.PVP_SHADOW_REFEREE
+	delete next.shadow
+	if (enabled === 'true' || enabled === '1') {
+		try {
+			const shadow = observeStep(state.shadow, state.lobby, step, logger)
+			if (shadow) next.shadow = shadow
+		} catch {
+			// Even logging can throw. Leave this run unobserved.
+		}
+	}
+
 	if (step.lobby.closed) {
 		releaseCode(nk, step.lobby.code, ctx.matchId)
 		logger.info('Lobby %s closed', step.lobby.code)
 		return null
 	}
-	return { ...state, lobby: step.lobby, presences, label }
+	return next
 }
 
 // A finished run is flagged (lobby/anticheat.ts) and, for a ranked game,

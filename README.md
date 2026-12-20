@@ -206,6 +206,53 @@ them.
 `true` or `1` turns a flag on, `false` or `0` turns it off. After you change
 `.env`, run `up` again: `restart` does not read `.env`.
 
+#### PvP shadow referee (off by default)
+
+Start with [the 1v1 rules](nakama/src/pvp/rules.ts) and their
+[executable examples](nakama/src/pvp/rules.test.ts). **The host still decides.**
+The observer only writes Nakama INFO logs. It doesn't send messages, change
+acks, write results, rate players or flag accounts.
+
+The [rule inventory](nakama/src/pvp/RULES.md) separates decisions modeled in
+TypeScript from those the observer can check. Run
+`pnpm --filter bmp-nakama-modules pvp:map` to see the counts and outstanding
+rules. The PR check requires passing examples for every mapped rule and
+rejects removals and downgrades, even when the total has increased.
+
+Set `PVP_SHADOW_REFEREE=true` (or `1`) in the Compose environment and recreate
+Nakama, or pass `--runtime.env PVP_SHADOW_REFEREE=true` to Nakama directly.
+Unset it to turn it off. Start a **new ranked Expanded** match: the observer
+requires the matching queue, Nemesis/attrition options and metadata, both
+original players and the original host. Private, casual, custom, shared,
+Almanac, team and Manhunt games are out of scope. An enabled timer is fine;
+losing a hand on time, a forfeit, disconnect, host change, unsupported start
+or observer error stops observation for that run. Nothing is checkpointed.
+
+Search for `pvp_shadow` in Nakama logs. Each JSON record identifies the run,
+round and players; revision pairs follow `players` order. Only committed
+`pvp_start_blind` broadcasts with matching entry, round and run IDs count.
+The observer keeps the latest 16 **cumulative** hand reports per player for
+the current round. It never infers a hand from replay events or checks cards.
+There is at most one comparison or close record per blind (32 per run), plus
+one reason for stopping.
+
+- `agree` / `disagreement`: compare `expected` with `host` at **host.revisions**,
+  not necessarily the newest reports. `reason` identifies the first difference.
+  This is evidence about relayed inputs, not delivery or cheating.
+- `round-only`: the comparable round facts agree, but not all life checks
+  were possible. Only an explicit four-life start with uninterrupted history
+  supports checking absolute lives and match winner. Between scored blinds,
+  the observer pairs a failed blind report with a blind or ante-timer charge
+  and a loss announcement. It computes the total independently, never from
+  the announced count or checkpoint. Missing evidence, unresolved guards
+  and disagreements disable life checks, not round comparisons.
+- `waiting` / `missing-outcome`: at the next blind or run close there was no
+  resolved host state. The latest pair either still allowed play or decided
+  the round, respectively. Neither is counted as a rule disagreement.
+- `missing-evidence`, `conflict`, `unsupported`: missing, invalid or evicted
+  inputs, contradictory retries, or a path the observer doesn't model.
+  Late reports can fill gaps until the next blind or run close.
+
 #### Stop and update
 
 ```sh

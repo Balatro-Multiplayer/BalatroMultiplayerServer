@@ -48,6 +48,7 @@ services:
           --runtime.env "BMP_SERVER_KIND=$$BMP_SERVER_KIND" \
           --runtime.env "ALLOW_DEVICE_AUTH=$$ALLOW_DEVICE_AUTH" \
           --runtime.env "ALLOW_RANKED_LOBBIES=$$ALLOW_RANKED_LOBBIES" \
+          --runtime.env "PVP_SHADOW_REFEREE=$$PVP_SHADOW_REFEREE" \
           --runtime.env "STEAM_APP_ID=$$STEAM_APP_ID" \
           --runtime.env "STEAM_WEB_API_KEY=$${STEAM_WEB_API_KEY:?}" \
           --runtime.env "PLAYER_ID_SALT=$${PLAYER_ID_SALT:?}" \
@@ -63,6 +64,7 @@ services:
       BMP_SERVER_KIND: official
       ALLOW_DEVICE_AUTH: ${ALLOW_DEVICE_AUTH:-}
       ALLOW_RANKED_LOBBIES: ${ALLOW_RANKED_LOBBIES:-}
+      PVP_SHADOW_REFEREE: ${PVP_SHADOW_REFEREE:-false}
       STEAM_APP_ID: ${STEAM_APP_ID:-2379780}
       STEAM_WEB_API_KEY: ${STEAM_WEB_API_KEY:-}
       # Same salt as the API's, so a login's Steam id hashes to the key the
