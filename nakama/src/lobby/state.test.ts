@@ -349,16 +349,31 @@ describe('a started match with every seat away', () => {
 		}
 	}
 
-	it('stays open while a seat is within its grace, and closes when the last grace runs out', () => {
+	it('stays open while both seats are within their grace, and is cancelled when the first grace runs out', () => {
 		let lobby = disconnect(running(), 'b', 'b-s1', 1000).lobby
 		lobby = disconnect(lobby, 'a', 'a-s1', 2000).lobby
 		expect(lobby.closed).toBe(false)
-		const midway = tick(lobby, 1000 + GRACE)
-		expect(midway.lobby.closed).toBe(false)
-		expect(midway.lobby.players.map((p) => p.id)).toEqual(['a'])
-		const last = tick(midway.lobby, 2000 + GRACE)
-		expect(last.lobby.closed).toBe(true)
-		expect(eventTypes(last)).toContain('lobby_closed')
+		expect(tick(lobby, 1000 + GRACE - 1).out).toEqual([])
+		const cancelled = tick(lobby, 1000 + GRACE)
+		expect(cancelled.out.filter((o) => o.kind === 'forfeited')).toEqual([])
+		expect(cancelled.lobby.forfeitedSeats).toBeUndefined()
+		const saved = cancelled.out.filter((o) => o.kind === 'saveRun')
+		expect(saved.map((o) => [o.run.runId, o.run.status, o.run.placements])).toEqual([['r1', 'abandoned', []]])
+		expect(saved[0].run.presence).toContainEqual({ userId: 'b', kind: 'timed_out', at: 1000 + GRACE })
+		expect(cancelled.lobby.closed).toBe(true)
+		expect(cancelled.out).toContainEqual({ kind: 'clearCurrent', userId: 'a' })
+	})
+
+	it('keeps the match when a seat returns before the first grace runs out, and forfeits the one still away', () => {
+		let lobby = disconnect(running(), 'b', 'b-s1', 1000).lobby
+		lobby = disconnect(lobby, 'a', 'a-s1', 2000).lobby
+		lobby = join(lobby, 'a', 'a-s2', info('a')).lobby
+		const step = tick(lobby, 1000 + GRACE)
+		expect(step.lobby.closed).toBe(false)
+		expect(step.lobby.game.started).not.toBeNull()
+		expect(step.out.filter((o) => o.kind === 'saveRun')).toEqual([])
+		expect(step.out.filter((o) => o.kind === 'forfeited').map((o) => o.userId)).toEqual(['b'])
+		expect(step.lobby.forfeitedSeats).toEqual({ b: 'r1' })
 	})
 
 	it('lets the last seat rejoin after the other seat forfeited, and that seat holds the match', () => {
