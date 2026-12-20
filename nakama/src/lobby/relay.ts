@@ -17,7 +17,6 @@ import {
 	type ActionRejection,
 	BROADCAST_TARGET,
 	SERVER_TARGET,
-	type LobbyEventMessage,
 	ServerOp,
 	type SpectateEvent,
 } from './protocol'
@@ -114,38 +113,10 @@ export interface RelayStep extends Step {
 	refused?: { key: string; reason: string }
 }
 
-// An action from a player marked away proves their socket is back (a short
-// drop that the grace period covered). It is relayed, and the player is marked
-// back, so the others do not miss moves played while the seat looked empty.
+// An action from a player marked away is still relayed, but does not mark them
+// back: it was sent before their socket dropped, and a player who returns joins
+// again first.
 export function action(
-	lobby: Lobby,
-	senderId: string,
-	data: { [key: string]: unknown },
-	ctx: Omit<ActionContext, 'from'>,
-): RelayStep {
-	const sender = findPlayer(lobby, senderId)
-	if (!sender || sender.awaySince === null) return relayAction(lobby, senderId, data, ctx)
-	const back: Lobby = {
-		...lobby,
-		players: lobby.players.map((p) => (p.id === senderId ? { ...p, awaySince: null } : p)),
-	}
-	const payload: LobbyEventMessage = {
-		type: 'player_reconnected',
-		lobbyCode: lobby.code,
-		playerId: senderId,
-		displayName: sender.info.displayName,
-	}
-	const announce: Outbound = {
-		kind: 'send',
-		op: ServerOp.EVENT,
-		payload,
-		to: back.players.map((p) => p.id).filter((id) => id !== senderId),
-	}
-	const step = relayAction(back, senderId, data, ctx)
-	return { ...step, out: [announce, ...step.out] }
-}
-
-function relayAction(
 	lobby: Lobby,
 	senderId: string,
 	data: { [key: string]: unknown },
