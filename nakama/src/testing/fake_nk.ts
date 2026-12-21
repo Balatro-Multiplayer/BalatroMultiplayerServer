@@ -54,6 +54,8 @@ export function fakeNk(overrides: { [key: string]: unknown } = {}): FakeNk {
 				.slice(0, limit || undefined),
 			cursor: '',
 		}),
+		// No live sessions unless a test gives some (queue records only count with one).
+		streamUserList: () => [],
 		uuidv4: () => `id-${++uuidCounter}`,
 		notificationSend: (userId: string, subject: string, content: any, code: number, _sender: string, persistent: boolean) => {
 			nk.notifications.push({ userId, subject, content, code, persistent })

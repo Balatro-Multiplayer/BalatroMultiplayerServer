@@ -7,8 +7,8 @@ import { readConfig } from '../config'
 import { queueRefusalFor, cancelSoloQueue, refusedMemberOf } from '../matchmaking/gate'
 import { cancelGroupFor } from '../matchmaking/group/matched'
 import { groupOf } from '../matchmaking/group/binding'
-import { clearMatched, liveQueuedPlayers } from '../matchmaking/queue'
-import { isStandingRefusal } from '../matchmaking/queue_refusal'
+import { clearMatched, liveQueuedPlayers, liveRecordsOf, type QueuedPlayer } from '../matchmaking/queue'
+import { isStandingRefusal, type QueueRefusal } from '../matchmaking/queue_refusal'
 import { notify, NotifyCode } from '../notify'
 import { pushToLobby } from '../player/rpc'
 import { standingFor } from './current'
@@ -35,6 +35,25 @@ export function announceStandings(nk: nkruntime.Nakama, settings: ServerSettings
 	return told
 }
 
+// A refusal a queued ticket is cancelled over: the account's standing, or a
+// ranked ticket whose launcher is no longer verified. (Bans and switches only
+// stop new tickets.)
+function cancelsQueuedTicket(refusal: QueueRefusal | null): refusal is QueueRefusal {
+	return refusal !== null && (isStandingRefusal(refusal) || refusal.code === 'integrity_required')
+}
+
+// Cancels a solo's queued ticket when their refusal says so; true if it did.
+function cancelSoloIfRefused(nk: nkruntime.Nakama, settings: ServerSettings, queued: QueuedPlayer, now: number): boolean {
+	const { userId, record } = queued
+	const ranked = record.gameMode.indexOf(RANKED_PREFIX) === 0
+	const refusal = queueRefusalFor(nk, settings, userId, ranked, now)
+	if (!cancelsQueuedTicket(refusal)) return false
+	const mode = ranked ? record.gameMode.slice(RANKED_PREFIX.length) : record.gameMode
+	cancelSoloQueue(nk, userId, record.modId, mode, refusal)
+	clearMatched(nk, record.modId, record.gameMode, [userId])
+	return true
+}
+
 // Cancels the queued tickets whose player's standing no longer lets them
 // queue: { solos, groups } cancelled.
 export function regateQueued(
@@ -55,15 +74,21 @@ export function regateQueued(
 			cancelledParties.push(group.partyId)
 			continue
 		}
-		const ranked = record.gameMode.indexOf(RANKED_PREFIX) === 0
-		const refusal = queueRefusalFor(nk, settings, userId, ranked, now)
-		if (!refusal || !isStandingRefusal(refusal)) continue
-		const mode = ranked ? record.gameMode.slice(RANKED_PREFIX.length) : record.gameMode
-		cancelSoloQueue(nk, userId, record.modId, mode, refusal)
-		clearMatched(nk, record.modId, record.gameMode, [userId])
-		solos++
+		if (cancelSoloIfRefused(nk, settings, queued, now)) solos++
 	}
 	return { solos, groups: cancelledParties.length }
+}
+
+// One player's queued solo tickets, after their launcher verdict dropped: a
+// ranked ticket of an unverified player can never be matched (the match would
+// be refused and spend it), so they are told now, not left searching.
+export function regateQueuedPlayer(nk: nkruntime.Nakama, settings: ServerSettings, userId: string, now: number): number {
+	let cancelled = 0
+	for (const record of liveRecordsOf(nk, userId)) {
+		if (record.gameMode.indexOf(RANKED_PREFIX) !== 0) continue
+		if (cancelSoloIfRefused(nk, settings, { userId, record }, now)) cancelled++
+	}
+	return cancelled
 }
 
 export function standingInputsUpdated(
