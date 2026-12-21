@@ -10,18 +10,14 @@ export interface IntegrityChallenge {
 export interface IntegritySession {
 	playerId: string
 	launcherVerified: boolean
-	// Set on any challenge failure (refused/wrong/timeout), login or periodic
-	// -- session-scoped, so it clears on the next fresh login
-	// (handleClientConnected always starts from a fresh session). Currently
-	// write-only (no consumer reads it yet); kept for audit/debugging value.
-	launcherRefused: boolean
 	// When the first check in the current run of missed checks found the
 	// player offline; cleared when a check is delivered.
 	offlineSince?: number
-	// Login/periodic challenges in a row that went unanswered. Reset by any
-	// answer; the Nth one is final (MAX_CONSECUTIVE_TIMEOUTS).
+	// Only login/periodic answers reset these, never a queue check.
 	consecutiveTimeouts?: number
+	recoveryAttemptsLeft?: number
 	activeChallenge?: IntegrityChallenge
+	readinessChallenge?: IntegrityChallenge
 	nextChallengeTimer?: ReturnType<typeof setTimeout>
 }
 
