@@ -14,6 +14,7 @@ import {
 } from '@/lib/beta-seasons'
 import { LEADERBOARD_CATEGORIES } from '@/lib/leaderboards'
 import { BetaPlayerName, BetaRating, BetaRatingChange } from './board-table'
+import { SeasonSummary } from './season-summary'
 
 interface BetaPlayerResponse {
   linked: boolean
@@ -98,6 +99,11 @@ export function BetaSeasonsSection({ playerId }: { playerId: string }) {
           )
         })}
       </div>
+      <SeasonSummary
+        key={`summary-${keyOf(selected)}`}
+        playerId={playerId}
+        standing={selected}
+      />
       <BetaGames
         key={keyOf(selected)}
         playerId={playerId}
