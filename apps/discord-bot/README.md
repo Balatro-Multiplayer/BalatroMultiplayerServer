@@ -9,6 +9,7 @@ leaderboard. It replaces the rank roles of the archived Botlatro bot.
 - Members with no linked Discord account lose every managed role. No message,
   no DM.
 - It starts in **dry run**: it logs what it would change and changes nothing.
+- Staff can save messages and post them with a command (`/prompt`, below).
 
 ## Roles
 
@@ -173,6 +174,23 @@ Runs a sweep now and replies (only to the caller) with members checked, roles
 added and removed, and errors. Registered in the one server only. By default
 only members with Manage Roles see it; change that under Server Settings >
 Integrations.
+
+## `/prompt`
+
+Saved messages staff post often, each with its own command:
+
+- `/prompt create betsetup` opens a popup for the message (several lines are
+  fine, 2000 characters at most). `/betsetup` then posts it in the channel.
+- `/prompt edit betsetup` opens the same popup with the current message in it.
+- `/prompt delete betsetup` removes the message and its command.
+
+By default only members with Manage Messages see `/prompt` and the saved
+commands; change that per command under Server Settings > Integrations. A
+posted message pings no one, even with a mention in it. Discord allows 100
+commands per server, so 98 saved messages. They work in dry run too.
+
+The messages live in `data/prompts.json`, on the `discord-bot-data` volume, so
+they survive deploys. The bot logs who created, edited or deleted what.
 
 ## Development
 
