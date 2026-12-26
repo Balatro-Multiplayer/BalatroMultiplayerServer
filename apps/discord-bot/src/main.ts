@@ -13,8 +13,10 @@ import { createLiveUpdater } from './live.js'
 import {
 	PROMPT_COMMAND,
 	type PromptStore,
+	describeStaff,
 	handlePromptInteraction,
 	openPromptStore,
+	visibleTo,
 } from './prompts.js'
 import {
 	createChangesClient,
@@ -208,6 +210,9 @@ client.once(Events.ClientReady, async (ready) => {
 		// POST creates or updates one command and leaves any others alone (the
 		// prompts' own commands, prompts.ts).
 		const rest = new REST().setToken(config.token)
+		PROMPT_COMMAND.setDefaultMemberPermissions(
+			visibleTo(guild, config.helperRoleId),
+		)
 		for (const command of [SYNC_COMMAND, PROMPT_COMMAND])
 			await rest.post(
 				Routes.applicationGuildCommands(config.clientId, config.guildId),
@@ -217,6 +222,7 @@ client.once(Events.ClientReady, async (ready) => {
 		console.log(
 			`[discord-bot] ready as ${ready.user.username} in ${guild.name}; sweeping every ${config.syncIntervalMs / 60_000} min${config.dryRun ? ' [dry-run]' : ''}`,
 		)
+		console.log(`[discord-bot] ${describeStaff(guild, config.helperRoleId)}`)
 	} catch (err) {
 		afterStartupError(err)
 		return
@@ -273,7 +279,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 client.on(Events.InteractionCreate, async (interaction) => {
 	if (interaction.guildId !== config.guildId) return
 	try {
-		await handlePromptInteraction(interaction, prompts)
+		await handlePromptInteraction(interaction, prompts, config.helperRoleId)
 	} catch (err) {
 		const message = (err as Error)?.message ?? String(err)
 		console.error(`[discord-bot] prompt command failed: ${message}`)

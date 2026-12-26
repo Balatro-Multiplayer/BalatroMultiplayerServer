@@ -1,6 +1,8 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
+	type Guild,
+	type GuildMember,
 	type Interaction,
 	LabelBuilder,
 	MessageFlags,
@@ -20,14 +22,53 @@ import { SYNC_COMMAND } from './discord.js'
 /** Discord's limit for one message. */
 export const MAX_MESSAGE_LENGTH = 2000
 
-// Manage Messages: the staff who already moderate the channels. Server admins
-// can change it per command under Server Settings > Integrations.
-const STAFF = PermissionFlagsBits.ManageMessages
+/**
+ * Anyone with Manage Messages (the staff who already moderate the channels,
+ * and server admins), the Helper role, and every role above it.
+ */
+export function isStaff(
+	member: GuildMember,
+	helperRoleId: string | null,
+): boolean {
+	if (member.permissions.has(PermissionFlagsBits.ManageMessages)) return true
+	const helper = helperRoleId && member.guild.roles.cache.get(helperRoleId)
+	return !!helper && member.roles.highest.comparePositionTo(helper) >= 0
+}
+
+/**
+ * The permission a member needs to see the commands; isStaff decides who can
+ * use them. Discord can't show a command to a role from here, so when helpers
+ * lack Manage Messages everyone sees them (null).
+ */
+export function visibleTo(guild: Guild, helperRoleId: string | null) {
+	const helper = helperRoleId && guild.roles.cache.get(helperRoleId)
+	return helper && !helper.permissions.has(PermissionFlagsBits.ManageMessages)
+		? null
+		: PermissionFlagsBits.ManageMessages
+}
+
+/**
+ * Who can use the prompts, for the startup log: a role placed above Helper by
+ * accident gets in too, and only shows here.
+ */
+export function describeStaff(
+	guild: Guild,
+	helperRoleId: string | null,
+): string {
+	const base = 'saved messages: for members with Manage Messages'
+	if (!helperRoleId) return `${base} (DISCORD_HELPER_ROLE_ID is not set)`
+	const helper = guild.roles.cache.get(helperRoleId)
+	if (!helper) return `${base} (role ${helperRoleId} is not in the server)`
+	const names = guild.roles.cache
+		.filter((r) => !r.tags?.botId && r.comparePositionTo(helper) >= 0)
+		.sort((a, b) => b.comparePositionTo(a))
+		.map((r) => r.name)
+	return `${base}, or one of: ${names.join(', ')}`
+}
 
 export const PROMPT_COMMAND = new SlashCommandBuilder()
 	.setName('prompt')
 	.setDescription('Manage the saved messages staff can post')
-	.setDefaultMemberPermissions(STAFF)
 	.addSubcommand((sub) =>
 		sub
 			.setName('create')
@@ -63,6 +104,8 @@ export const PROMPT_COMMAND = new SlashCommandBuilder()
 					.setAutocomplete(true),
 			),
 	)
+
+const NOT_STAFF = 'Only staff can use this.'
 
 const RESERVED = [PROMPT_COMMAND.name, SYNC_COMMAND.name]
 
@@ -146,29 +189,31 @@ function messageModal(action: string, name: string, current?: string) {
 export async function handlePromptInteraction(
 	interaction: Interaction,
 	store: PromptStore,
+	helperRoleId: string | null,
 ): Promise<void> {
+	if (!interaction.inCachedGuild()) return
+	const { guild } = interaction
+	const staff = isStaff(interaction.member, helperRoleId)
+
 	if (interaction.isAutocomplete()) {
 		if (interaction.commandName !== PROMPT_COMMAND.name) return
 		const typed = interaction.options.getFocused().toLowerCase()
 		await interaction.respond(
 			store
 				.names()
-				.filter((name) => name.includes(typed))
+				.filter((name) => staff && name.includes(typed))
 				.slice(0, 25) // Discord's limit
 				.map((name) => ({ name, value: name })),
 		)
 		return
 	}
 
-	const { guild } = interaction
-	if (!guild) return
-
 	if (interaction.isModalSubmit()) {
 		const [kind, action, name] = interaction.customId.split(':')
 		if (kind !== 'prompt') return
 		await interaction.deferReply({ flags: MessageFlags.Ephemeral })
 		// Again: another staff member may have been quicker.
-		const refused = refusal(store, action, name)
+		const refused = staff ? refusal(store, action, name) : NOT_STAFF
 		if (refused) {
 			await interaction.editReply(refused)
 			return
@@ -184,7 +229,7 @@ export async function handlePromptInteraction(
 				await guild.commands.create({
 					name,
 					description: `Post the saved ${name} message`,
-					defaultMemberPermissions: STAFF,
+					defaultMemberPermissions: visibleTo(guild, helperRoleId),
 				})
 			).id
 		store.set(name, { message, commandId })
@@ -201,6 +246,13 @@ export async function handlePromptInteraction(
 
 	if (!interaction.isChatInputCommand()) return
 	if (interaction.commandName === SYNC_COMMAND.name) return
+	if (!staff) {
+		await interaction.reply({
+			content: NOT_STAFF,
+			flags: MessageFlags.Ephemeral,
+		})
+		return
+	}
 
 	if (interaction.commandName !== PROMPT_COMMAND.name) {
 		const prompt = store.get(interaction.commandName)

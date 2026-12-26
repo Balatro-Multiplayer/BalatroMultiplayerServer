@@ -142,4 +142,21 @@ describe('loadConfig', () => {
 			})
 		},
 	)
+
+	it('reads the optional Helper role', () => {
+		const helper = (value?: string) =>
+			loadConfig(
+				{ ...fullEnv(), DISCORD_HELPER_ROLE_ID: value },
+				LADDERS,
+				RANKED_GAMER,
+			)
+		const set = helper('300000000000000001')
+		expect(set.ok && set.config.helperRoleId).toBe('300000000000000001')
+		const unset = helper()
+		expect(unset.ok && unset.config.helperRoleId).toBeNull()
+		expect(helper('@Helper')).toEqual({
+			ok: false,
+			problems: ['invalid DISCORD_HELPER_ROLE_ID'],
+		})
+	})
 })
