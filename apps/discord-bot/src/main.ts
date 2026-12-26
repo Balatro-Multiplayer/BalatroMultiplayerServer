@@ -11,6 +11,14 @@ import { loadConfig } from './env.js'
 import { LADDERS, RANKED_GAMER } from './ladders.js'
 import { createLiveUpdater } from './live.js'
 import {
+	PROMPT_COMMAND,
+	type PromptStore,
+	describeStaff,
+	handlePromptInteraction,
+	openPromptStore,
+	visibleTo,
+} from './prompts.js'
+import {
 	createChangesClient,
 	createStandingsClient,
 } from './standings-client.js'
@@ -52,6 +60,18 @@ const loaded = loadConfig(process.env, LADDERS, RANKED_GAMER)
 const config = loaded.ok
 	? loaded.config
 	: await stayDisabled(loaded.problems.join('; '))
+
+// docker-compose.yml keeps this folder in a volume.
+const PROMPTS_FILE = 'data/prompts.json'
+let prompts: PromptStore
+try {
+	prompts = openPromptStore(PROMPTS_FILE)
+} catch (err) {
+	// Not started empty: the next save would overwrite what is there.
+	prompts = await stayDisabled(
+		`can't read ${PROMPTS_FILE} (${(err as Error)?.message ?? err})`,
+	)
+}
 
 // A slash-command reply must be sent within 15 minutes of the command.
 const REPLY_WAIT_MS = 10 * 60_000
@@ -187,16 +207,22 @@ client.once(Events.ClientReady, async (ready) => {
 		for (const problem of rolePlacementProblems(guild, config.roleIds))
 			console.warn(`[discord-bot] can't manage a role: ${problem}`)
 
-		// POST creates or updates this one command and leaves any others alone.
+		// POST creates or updates one command and leaves any others alone (the
+		// prompts' own commands, prompts.ts).
 		const rest = new REST().setToken(config.token)
-		await rest.post(
-			Routes.applicationGuildCommands(config.clientId, config.guildId),
-			{ body: SYNC_COMMAND.toJSON() },
+		PROMPT_COMMAND.setDefaultMemberPermissions(
+			visibleTo(guild, config.helperRoleId),
 		)
+		for (const command of [SYNC_COMMAND, PROMPT_COMMAND])
+			await rest.post(
+				Routes.applicationGuildCommands(config.clientId, config.guildId),
+				{ body: command.toJSON() },
+			)
 
 		console.log(
 			`[discord-bot] ready as ${ready.user.username} in ${guild.name}; sweeping every ${config.syncIntervalMs / 60_000} min${config.dryRun ? ' [dry-run]' : ''}`,
 		)
+		console.log(`[discord-bot] ${describeStaff(guild, config.helperRoleId)}`)
 	} catch (err) {
 		afterStartupError(err)
 		return
@@ -247,6 +273,22 @@ client.on(Events.InteractionCreate, async (interaction) => {
 				`Sweep failed before changing anything: ${(err as Error)?.message ?? err}`,
 			)
 			.catch(() => {})
+	}
+})
+
+client.on(Events.InteractionCreate, async (interaction) => {
+	if (interaction.guildId !== config.guildId) return
+	try {
+		await handlePromptInteraction(interaction, prompts, config.helperRoleId)
+	} catch (err) {
+		const message = (err as Error)?.message ?? String(err)
+		console.error(`[discord-bot] prompt command failed: ${message}`)
+		if (!interaction.isRepliable()) return
+		const content = `That failed: ${message}`
+		await (interaction.deferred
+			? interaction.editReply(content)
+			: interaction.reply({ content, flags: MessageFlags.Ephemeral })
+		).catch(() => {})
 	}
 })
 

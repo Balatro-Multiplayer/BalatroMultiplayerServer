@@ -11,6 +11,8 @@ export interface BotConfig {
 	guildId: string
 	/** Role name (as in ladders.ts) -> Discord role id. */
 	roleIds: Record<string, string>
+	/** This role and those above it may use the saved messages (prompts.ts). */
+	helperRoleId: string | null
 	apiUrl: string
 	apiKey: string
 	syncIntervalMs: number
@@ -62,6 +64,10 @@ export function loadConfig(
 		seen.set(id, role)
 	}
 
+	const helperRoleId = env.DISCORD_HELPER_ROLE_ID?.trim() || null
+	if (helperRoleId && !DISCORD_ID_PATTERN.test(helperRoleId))
+		invalid.push('DISCORD_HELPER_ROLE_ID')
+
 	// At most a day: setInterval can't wait longer than about 24.8 days and
 	// fires at once instead, so a huge value would sweep nonstop.
 	const minutes = Number(env.SYNC_INTERVAL_MINUTES?.trim() || '10')
@@ -92,6 +98,7 @@ export function loadConfig(
 			clientId,
 			guildId,
 			roleIds,
+			helperRoleId,
 			apiUrl: (env.BMP_API_URL?.trim() || 'http://api:8788').replace(
 				/\/+$/,
 				'',

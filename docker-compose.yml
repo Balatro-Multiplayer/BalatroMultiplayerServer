@@ -327,6 +327,9 @@ services:
         required: false
     environment:
       BMP_API_URL: http://api:8788
+    volumes:
+      # The messages staff save with /prompt.
+      - discord-bot-data:/app/apps/discord-bot/data
     depends_on:
       nginx:
         condition: service_healthy
@@ -356,3 +359,4 @@ networks:
 volumes:
   pg-data:
   moderation-model-cache:
+  discord-bot-data:
