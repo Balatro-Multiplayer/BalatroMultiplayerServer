@@ -485,11 +485,12 @@ describe('setMetadata', () => {
 	it('shallow-merges host updates and broadcasts them', () => {
 		let lobby = lobbyWith('a', 'b')
 		lobby = setMetadata(lobby, 'a', { ruleset: 'standard', stake: 1 }).lobby
-		const step = setMetadata(lobby, 'a', { stake: 2 })
+		const step = setMetadata(lobby, 'a', { stake: 2 }, { writeId: 7 })
 		expect(step.lobby.metadata).toEqual({ ruleset: 'standard', stake: 2 })
+		expect(step.out).toHaveLength(1)
 		expect(step.out[0]).toMatchObject({
-			op: ServerOp.METADATA,
-			payload: { ruleset: 'standard', stake: 2 },
+			op: ServerOp.EVENT,
+			payload: { data: { ruleset: 'standard', stake: 2 }, writeId: 7, readyRevision: 0 },
 			to: ['a', 'b'],
 		})
 		expect(eventTypes(step)).toEqual(['metadata_changed'])
@@ -499,6 +500,7 @@ describe('setMetadata', () => {
 		const lobby = lobbyWith('a', 'b')
 		expect(setMetadata(lobby, 'b', { x: 1 }).lobby).toBe(lobby)
 		expect(setMetadata(lobby, 'a', [1, 2]).lobby).toBe(lobby)
+		expect(setMetadata(lobby, 'a', {}, { resetReady: 'yes' }).lobby).toBe(lobby)
 	})
 })
 
