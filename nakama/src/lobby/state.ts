@@ -87,6 +87,9 @@ export interface Lobby {
 	// Watching, not playing (spectate.ts): never seated, counted or ready.
 	spectators?: string[]
 	metadata: { [key: string]: unknown }
+	// Survives host transfer, rematches and checkpoint restoration. Older
+	// checkpoints and clients start at revision zero.
+	readyRevision?: number
 	// In join order: host transfer picks the earliest eligible player.
 	players: LobbyPlayer[]
 	kickedIds: string[]
@@ -270,11 +273,11 @@ function event(
 	return { kind: 'send', op: ServerOp.EVENT, payload, to }
 }
 
-function rejectOp(userId: string, message: string): Outbound {
+function rejectOp(userId: string, message: string, writeId?: number): Outbound {
 	return {
 		kind: 'send',
 		op: ServerOp.ERROR,
-		payload: { message },
+		payload: { message, writeId },
 		to: [userId],
 	}
 }
@@ -330,7 +333,8 @@ export function isCatchingUp(player: LobbyPlayer): boolean {
 export function snapshotFor(lobby: Lobby, userId: string, now: number = Date.now()): Snapshot {
 	const self = findPlayer(lobby, userId)
 	return {
-		serverFeatures: { shared_pvp_rules: 2, almanac_draft: 1 },
+		serverFeatures: { shared_pvp_rules: 2, almanac_draft: 1, metadata_ready: 1 },
+		readyRevision: lobby.readyRevision ?? 0,
 		code: lobby.code,
 		modId: lobby.modId,
 		hostId: lobby.hostId,
@@ -716,21 +720,30 @@ function isPlainObject(value: unknown): value is { [key: string]: unknown } {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-export function setMetadata(lobby: Lobby, byId: string, patch: unknown): Step {
-	if (lobby.hostId !== byId)
-		return { lobby, out: [rejectOp(byId, 'Only the host can set metadata')] }
-	if (!isPlainObject(patch))
-		return { lobby, out: [rejectOp(byId, 'Metadata must be an object')] }
+export function setMetadata(
+	lobby: Lobby,
+	byId: string,
+	patch: unknown,
+	opts: { resetReady?: unknown; writeId?: unknown } = {},
+): Step {
+	const writeId = typeof opts.writeId === 'number' ? opts.writeId : undefined
+	const reject = (message: string) => ({ lobby, out: [rejectOp(byId, message, writeId)] })
+	if (lobby.hostId !== byId) return reject('Only the host can set metadata')
+	if (!isPlainObject(patch)) return reject('Metadata must be an object')
+	if (opts.resetReady !== undefined && typeof opts.resetReady !== 'boolean')
+		return reject('Invalid resetReady')
+	if (opts.resetReady && lobby.game.started)
+		return reject('Cannot reset readiness during a game')
 
 	const metadata = { ...lobby.metadata, ...patch }
-	const next = { ...lobby, metadata }
-	const everyone = allIds(next)
+	const readyRevision = (lobby.readyRevision ?? 0) + (opts.resetReady ? 1 : 0)
+	const game = opts.resetReady ? { ...lobby.game, ready: {} } : lobby.game
+	const next = { ...lobby, metadata, readyRevision, game }
+	// One notification: listeners must see the settings and readiness change
+	// together, and a single write must not acknowledge two pending edits.
 	return {
 		lobby: next,
-		out: [
-			{ kind: 'send', op: ServerOp.METADATA, payload: metadata, to: everyone },
-			event(next, 'metadata_changed', { data: metadata }, everyone),
-		],
+		out: [event(next, 'metadata_changed', { data: metadata, writeId, readyRevision }, allIds(next))],
 	}
 }
 

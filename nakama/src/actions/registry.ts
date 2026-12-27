@@ -61,19 +61,26 @@ function isPlainObject(value: unknown): value is { [key: string]: unknown } {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-// {ready: boolean} -- the sender's own ready flag.
+// Revision zero is the legacy protocol. Once a host opts into resets, only
+// actions for the current configuration count, including delayed unready clicks.
+function currentRevision(lobby: Lobby, revision: unknown): boolean {
+	return (revision === undefined ? 0 : revision) === (lobby.readyRevision ?? 0)
+}
+
+// {ready: boolean, readyRevision?} -- the sender's own ready flag.
 const ready: AuthoritativeAction = {
 	key: 'mpapi_ready',
 	reduce(lobby, ctx, params) {
 		if (!isPlainObject(params) || typeof params.ready !== 'boolean')
 			return { reject: 'bad_params' }
 		if (lobby.game.started) return { reject: 'in_game' }
+		if (!currentRevision(lobby, params.readyRevision)) return { reject: 'stale_ready_revision' }
 		const readyMap = { ...lobby.game.ready }
 		if (params.ready) readyMap[ctx.from] = true
 		else delete readyMap[ctx.from]
 		return {
 			game: { ...lobby.game, ready: readyMap },
-			params: { playerId: ctx.from, ready: params.ready },
+			params: { playerId: ctx.from, ready: params.ready, readyRevision: lobby.readyRevision },
 		}
 	},
 }
@@ -132,6 +139,7 @@ const startGame: AuthoritativeAction = {
 			return { reject: 'bad_params' }
 		if (lobby.hostId !== ctx.from) return { reject: 'not_host' }
 		if (lobby.game.started) return { reject: 'in_game' }
+		if (!currentRevision(lobby, p.readyRevision)) return { reject: 'stale_ready_revision' }
 		// Queueing as a group (lobby/group_queue.ts): the group's game is the
 		// public one it's matched into.
 		if (lobby.groupQueue) return { reject: 'group_queue' }

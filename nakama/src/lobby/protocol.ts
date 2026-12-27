@@ -12,7 +12,8 @@ export const ClientOp = {
 	LEAVE: 1,
 	// {playerId} -- host only.
 	KICK: 2,
-	// {metadata} -- host only; shallow-merged into the lobby metadata.
+	// {metadata, writeId?, resetReady?} -- host only; shallow merge. A
+	// reset also withdraws consent to start under the previous settings.
 	SET_METADATA: 3,
 	// {state} -- the sender's own state, handed back in the snapshot on rejoin.
 	SET_STATE: 4,
@@ -33,11 +34,11 @@ export const ServerOp = {
 	SNAPSHOT: 100,
 	// LobbyEventMessage, same shape as the API's lobby/{code}/events payloads.
 	EVENT: 101,
-	// The full metadata object.
+	// Legacy full metadata object. Use the single metadata_changed event.
 	METADATA: 102,
 	// {playerId, info} -- info is null when the player is gone.
 	PLAYER_INFO: 103,
-	// {message}, to the sender of a rejected op.
+	// {message, writeId?}, to the sender of a rejected op.
 	ERROR: 104,
 	// ActionEnvelope -- a relayed action, or an authoritative action's result
 	// (from 'server').
@@ -520,6 +521,10 @@ export type LobbyEventType =
 export interface LobbyEventMessage {
 	type: LobbyEventType
 	lobbyCode: string
+	// metadata_changed only. writeId acknowledges the host's write;
+	// readyRevision is server-owned and independent of the host's metadata.
+	writeId?: number
+	readyRevision?: number
 	playerId?: string
 	displayName?: string
 	data?: unknown
@@ -549,6 +554,7 @@ export interface SnapshotPlayer extends Omit<PlayerInfo, 'standing' | 'pvpVersio
 
 export interface Snapshot {
 	serverFeatures?: { [key: string]: number }
+	readyRevision: number
 	code: string
 	modId: string
 	hostId: string

@@ -711,7 +711,7 @@ function stepForMessage(
 				typeof data.playerId === 'string' ? data.playerId : '',
 			)
 		case ClientOp.SET_METADATA:
-			return setMetadata(lobby, senderId, data.metadata)
+			return setMetadata(lobby, senderId, data.metadata, data)
 		case ClientOp.SET_STATE:
 			return setOwnState(
 				lobby,

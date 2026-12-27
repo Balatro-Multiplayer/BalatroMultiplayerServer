@@ -13,6 +13,7 @@ import {
 	labelOf,
 	leave,
 	newLobby,
+	setMetadata,
 	snapshotFor,
 } from './state'
 
@@ -178,6 +179,51 @@ describe('authoritative actions', () => {
 		})
 	const start = (lobby: Lobby, from: string, params: unknown = {}) =>
 		send(lobby, from, { cid: 's1', action: 'mpapi_start_game', to: 'server', params })
+
+	it('binds readiness and start to the server revision across resets and host transfer', () => {
+		const vote = (lobby: Lobby, from: string, readyRevision: number, ready = true) =>
+			send(lobby, from, {
+				cid: 'r', action: 'mpapi_ready', to: 'server', params: { ready, readyRevision },
+			})
+		let lobby = ready(lobbyWith('a', 'b', 'c'), 'b', true).lobby
+		lobby = ready(lobby, 'c', true).lobby
+		lobby = setMetadata(lobby, 'a', { readyRevision: 99 }).lobby
+		expect(lobby.game.ready).toEqual({ b: true, c: true })
+		expect(setMetadata(lobby, 'b', {}, { resetReady: true }).lobby).toBe(lobby)
+
+		const reset = setMetadata(lobby, 'a', { mode: 'teams' }, { resetReady: true, writeId: 4 })
+		expect(reset.out).toHaveLength(1)
+		expect(reset.out[0]).toMatchObject({
+			op: ServerOp.EVENT,
+			payload: { type: 'metadata_changed', data: { mode: 'teams' }, readyRevision: 1, writeId: 4 },
+		})
+		lobby = reset.lobby
+		expect(snapshotFor(lobby, 'b')).toMatchObject({
+			serverFeatures: { metadata_ready: 1 }, readyRevision: 1, game: { ready: {} },
+		})
+		expect(lobby.game.ready).toEqual({})
+		expect(rejection(ready(lobby, 'b', true))).toBe('stale_ready_revision')
+		expect(rejection(vote(lobby, 'b', 0))).toBe('stale_ready_revision')
+		expect(rejection(start(lobby, 'a', { readyRevision: 1 }))).toBe('not_all_ready')
+
+		lobby = vote(lobby, 'c', 1).lobby
+		lobby = setMetadata(lobby, 'a', { cosmetic: true }).lobby
+		expect(lobby.game.ready).toEqual({ c: true })
+		lobby = setMetadata(lobby, 'a', { mode: 'duel' }, { resetReady: true }).lobby
+		expect(lobby.game.ready).toEqual({})
+		lobby = leave(lobby, 'a').lobby
+		expect(snapshotFor(lobby, 'b')).toMatchObject({ hostId: 'b', readyRevision: 2 })
+		expect(rejection(vote(lobby, 'c', 1))).toBe('stale_ready_revision')
+		lobby = vote(lobby, 'c', 2).lobby
+		expect(rejection(vote(lobby, 'c', 1, false))).toBe('stale_ready_revision')
+		expect(rejection(start(lobby, 'b', { readyRevision: 1 }))).toBe('stale_ready_revision')
+		lobby = start(lobby, 'b', { readyRevision: 2 }).lobby
+		expect(lobby.game.started).not.toBeNull()
+		const refused = setMetadata(lobby, 'b', { mode: 'other' }, { resetReady: true, writeId: 5 })
+		expect(refused.lobby).toBe(lobby)
+		expect(refused.out[0]).toMatchObject({ op: ServerOp.ERROR, payload: { writeId: 5 }, to: ['b'] })
+		expect(setMetadata(lobby, 'b', { checkpoint: true }).lobby.metadata.checkpoint).toBe(true)
+	})
 
 	it('refuses a relayed authoritative action (a forged server result)', () => {
 		const step = send(lobbyWith('a', 'b'), 'a', {
