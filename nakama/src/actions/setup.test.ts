@@ -186,6 +186,8 @@ describe('the Draft', () => {
 				const checkpoint = checkpointOf(lobby, 1_000)
 				if (!checkpoint) throw Error('Expected draft checkpoint')
 				lobby = { ...resumeFrom(checkpoint, 5_000), hostId: 'b' }
+				for (const id of ['a', 'b'])
+					lobby = join(lobby, id, `${id}-s2`, info(id), 5_000).lobby
 				expect(openDraft(lobby).pool).toEqual(openDraft(checkpoint.lobby).pool)
 				for (let turn = 0; turn < 4; turn++) {
 					const draft = openDraft(lobby)
