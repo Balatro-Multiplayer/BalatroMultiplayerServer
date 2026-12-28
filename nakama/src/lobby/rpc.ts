@@ -28,6 +28,7 @@ import { spendLobbyCreate } from './create_limit'
 import { noteReturn } from './forfeits'
 import { DIFFERENT_MOD, MAX_PLAYERS, MIN_PLAYERS } from './state'
 import { spectatableLobbies } from './spectate'
+import { listedLobbies } from './listing'
 import { settingsOf } from '../server_kind'
 
 // Same alphabet as the API's generateLobbyCode (no I or O), and the same
@@ -216,6 +217,26 @@ function findByCode(
 		throw runtimeError(UNAVAILABLE, 'The lobby is resuming, try again')
 	if (resumed.kind === 'none') throw runtimeError(NOT_FOUND, 'Lobby not found')
 	return { matchId: resumed.matchId, modId: resumed.modId }
+}
+
+// Raw match labels include codes, even for unlisted games. Only server-side
+// consumers (including the filtered discovery RPCs) should see those labels.
+export function refuseRawMatchList(): never {
+	throw runtimeError(PERMISSION_DENIED, 'Use lobby_list or spectate_list')
+}
+
+export function rpcLobbyList(
+	ctx: nkruntime.Context,
+	logger: nkruntime.Logger,
+	nk: nkruntime.Nakama,
+	payload: string,
+) {
+	requireUser(ctx)
+	const modId = optionalModId(parsePayload(payload).modId)
+	if (!modId) throw runtimeError(INVALID_ARGUMENT, 'Missing modId')
+	const query = '+label.listed:T +label.modId:' + modId.replace(/[^A-Za-z0-9_]/g, '\\$&')
+	const matches = nk.matchList(100, true, null, 1, null, query)
+	return JSON.stringify({ lobbies: listedLobbies(matches, modId) })
 }
 
 const SPECTATE_LIST_LIMIT = 100

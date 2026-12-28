@@ -38,9 +38,11 @@ import {
 	lobbyMatchTerminate,
 } from './lobby/match'
 import {
+	refuseRawMatchList,
 	rpcLobbyCreate,
 	rpcLobbyCurrent,
 	rpcLobbyFind,
+	rpcLobbyList,
 	rpcSpectateList,
 	rpcLobbyLeave,
 	rpcRunActive,
@@ -176,7 +178,9 @@ function InitModule(
 	initializer.registerRpc('launcher_session_start', rpcLauncherSessionStart)
 	initializer.registerRpc('launcher_challenge_answer', rpcLauncherChallengeAnswer)
 	initializer.registerRpc('lobby_create', rpcLobbyCreate)
+	initializer.registerBeforeListMatches(refuseRawMatchList)
 	initializer.registerRpc('lobby_find', rpcLobbyFind)
+	initializer.registerRpc('lobby_list', rpcLobbyList)
 	initializer.registerRpc('spectate_list', rpcSpectateList)
 	initializer.registerRpc('lobby_current', rpcLobbyCurrent)
 	initializer.registerRpc('lobby_leave', rpcLobbyLeave)

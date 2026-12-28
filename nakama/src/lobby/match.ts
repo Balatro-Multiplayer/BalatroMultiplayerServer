@@ -89,7 +89,7 @@ export interface LobbyMatchState extends nkruntime.MatchState {
 	presences: { [userId: string]: nkruntime.Presence }
 	// Player info from matchJoinAttempt's metadata, consumed by matchJoin
 	// (which gets no metadata of its own).
-	pendingInfo: { [userId: string]: PlayerInfo }
+	pendingInfo: { [userId: string]: { info: PlayerInfo; inviteCode?: string; listingRevision?: string } }
 	// Users let in as spectators by matchJoinAttempt, until matchJoin.
 	pendingSpectators?: string[]
 	label: string
@@ -551,6 +551,7 @@ export function lobbyMatchJoinAttempt(
 		state.lobby,
 		presence.userId,
 		meta.modId || '',
+		meta,
 	)
 	if (rejection) {
 		return { state, accept: false, rejectMessage: rejection }
@@ -579,7 +580,9 @@ export function lobbyMatchJoinAttempt(
 	return {
 		state: {
 			...state,
-			pendingInfo: { ...state.pendingInfo, [presence.userId]: info },
+			pendingInfo: { ...state.pendingInfo, [presence.userId]: {
+				info, inviteCode: meta.inviteCode, listingRevision: meta.listingRevision,
+			} },
 		},
 		accept: true,
 	}
@@ -608,12 +611,22 @@ export function lobbyMatchJoin(
 			continue
 		}
 		const pendingInfo = { ...current.pendingInfo }
-		const info = pendingInfo[presence.userId] || {
+		const pending = pendingInfo[presence.userId]
+		const info = pending?.info || {
 			displayName: presence.username,
 			preferredJoker: null,
 			mods: null,
 		}
 		delete pendingInfo[presence.userId]
+		// Several attempts may have seen the last seat. Recheck in seating
+		// order, including a host unlisting between attempt and admission.
+		const refused = joinRejection(current.lobby, presence.userId, current.lobby.modId, pending)
+		if (refused) {
+			dispatcher.broadcastMessage(ServerOp.ERROR, JSON.stringify({ message: refused }), [presence], null, true)
+			dispatcher.matchKick([presence])
+			current = { ...current, pendingInfo }
+			continue
+		}
 		const attached = {
 			...current,
 			pendingInfo,

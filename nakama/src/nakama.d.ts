@@ -347,6 +347,7 @@ declare namespace nkruntime {
 		registerBeforeLinkCustom(fn: BeforeHookFunction<AccountCustom>): void
 		registerBeforeUnlinkCustom(fn: BeforeHookFunction<AccountCustom>): void
 		registerBeforeDeleteAccount(fn: (ctx: Context, logger: Logger, nk: Nakama) => void): void
+		registerBeforeListMatches(fn: BeforeHookFunction<unknown>): void
 		registerRpc(id: string, fn: RpcFunction): void
 		registerBeforeSessionRefresh(
 			fn: BeforeHookFunction<{ token?: string; vars?: { [key: string]: string } }>,

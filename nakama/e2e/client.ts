@@ -116,6 +116,15 @@ export class TestClient {
 		})
 	}
 
+	joinLobby(matchId: string, access: Record<string, string> = {}) {
+		return this.send({ match_join: { match_id: matchId, metadata: { modId: MOD_ID, ...access } } })
+	}
+
+	setMetadata(matchId: string, metadata: object) {
+		const data = Buffer.from(JSON.stringify({ metadata })).toString('base64')
+		this.ws.send(JSON.stringify({ match_data_send: { match_id: matchId, op_code: 3, data } }))
+	}
+
 	// A ticket, as the mod's NL.queue sends it.
 	async queue(t: Ticket): Promise<void> {
 		const reply = await this.send({

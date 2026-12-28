@@ -4,6 +4,7 @@
 // calls, where Set/Map values are lost and in-place nested mutation can
 // silently not stick, so the state holds only plain objects and arrays.
 import { logHeldOf } from './log_check'
+import { canList, discoverable, listingSummary, seatLimit } from './listing'
 import type { TeamPlan } from '../matchmaking/group/teams'
 import type { RequiredStanding } from '../standing/standing'
 import { type LobbyKind, lobbyKindOf } from '../review/ranked'
@@ -88,6 +89,8 @@ export interface Lobby {
 	// Watching, not playing (spectate.ts): never seated, counted or ready.
 	spectators?: string[]
 	metadata: { [key: string]: unknown }
+	// Once advertised, a match ID alone no longer grants a new seat.
+	listingRevision?: number
 	// Survives host transfer, rematches and checkpoint restoration. Older
 	// checkpoints and clients start at revision zero.
 	readyRevision?: number
@@ -229,6 +232,8 @@ export function isSpectatable(lobby: Lobby): boolean {
 // The match label, searchable with matchList queries (e.g.
 // +label.modId:X +label.spectatable:T).
 export function labelOf(lobby: Lobby): string {
+	const listed = discoverable(lobby)
+	const max = seatLimit(lobby)
 	return JSON.stringify({
 		code: lobby.code,
 		modId: lobby.modId,
@@ -237,10 +242,13 @@ export function labelOf(lobby: Lobby): string {
 		open:
 			!lobby.closed &&
 			lobby.game.started === null &&
-			lobby.players.length < lobby.maxPlayers,
+			lobby.players.length < max,
 		started: lobby.game.started !== null,
 		size: lobby.players.length,
-		max: lobby.maxPlayers,
+		max,
+		listed,
+		revision: listed ? lobby.listingRevision : undefined,
+		summary: listed ? listingSummary(lobby) : undefined,
 		spectatable: isSpectatable(lobby),
 		spectators: (lobby.spectators || []).length,
 	})
@@ -296,6 +304,7 @@ export function joinRejection(
 	lobby: Lobby,
 	userId: string,
 	modId: string,
+	access: { inviteCode?: string; listingRevision?: string } = {},
 ): string | null {
 	if (lobby.closed) return 'Lobby is closed'
 	if (modId !== lobby.modId) return DIFFERENT_MOD
@@ -313,7 +322,14 @@ export function joinRejection(
 	} else if (lobby.players.length === 0 && userId !== lobby.creatorId) {
 		return 'Lobby is not open yet'
 	}
-	if (lobby.players.length >= lobby.maxPlayers) return 'Lobby is full'
+	if (lobby.players.length >= seatLimit(lobby)) return 'Lobby is full'
+	// Nakama round-trips absent fields in pendingInfo as null.
+	if (access.listingRevision != null) {
+		if (!discoverable(lobby) || access.listingRevision !== String(lobby.listingRevision))
+			return 'This listing changed. Refresh Public Lobbies and try again.'
+	} else if (lobby.listingRevision && access.inviteCode !== lobby.code) {
+		return 'This lobby requires an invitation code. Update MultiplayerAPI and try again.'
+	}
 	return null
 }
 
@@ -334,7 +350,7 @@ export function isCatchingUp(player: LobbyPlayer): boolean {
 export function snapshotFor(lobby: Lobby, userId: string, now: number = Date.now()): Snapshot {
 	const self = findPlayer(lobby, userId)
 	return {
-		serverFeatures: { shared_pvp_rules: 2, almanac_draft: 1, metadata_ready: 1 },
+		serverFeatures: { shared_pvp_rules: 2, almanac_draft: 1, metadata_ready: 1, lobby_listing: 1 },
 		readyRevision: lobby.readyRevision ?? 0,
 		code: lobby.code,
 		modId: lobby.modId,
@@ -740,6 +756,21 @@ export function setMetadata(
 	const readyRevision = (lobby.readyRevision ?? 0) + (opts.resetReady ? 1 : 0)
 	const game = opts.resetReady ? { ...lobby.game, ready: {} } : lobby.game
 	const next = { ...lobby, metadata, readyRevision, game }
+	if (patch.listed !== undefined && typeof patch.listed !== 'boolean') return reject('Invalid listing')
+	if (metadata.listed === true) {
+		if (!canList(next)) return reject('Only private games can be listed')
+		const limit = metadata.player_limit ?? lobby.maxPlayers
+		if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < MIN_PLAYERS ||
+			limit > lobby.maxPlayers || seatLimit(next) < lobby.players.length)
+			return reject('Invalid player limit')
+		metadata.player_limit = seatLimit(next)
+		const summary = JSON.stringify(listingSummary(next))
+		// Leave room for standard match fields in Nakama's 2048-byte label.
+		if (summary.length > 1536) return reject('Too many settings to list')
+		if (!lobby.metadata.listed || seatLimit(lobby) !== seatLimit(next) ||
+			summary !== JSON.stringify(listingSummary(lobby)))
+			next.listingRevision = (lobby.listingRevision ?? 0) + 1
+	}
 	// One notification: listeners must see the settings and readiness change
 	// together, and a single write must not acknowledge two pending edits.
 	return {
