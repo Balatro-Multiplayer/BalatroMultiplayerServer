@@ -22,7 +22,7 @@ export type ObsoleteRule =
 const REASONS: Record<ObsoleteRule, string> = {
 	integrity_outside_ranked: 'a launcher failure outside ranked play makes no item',
 	anticheat_every_player_flagged: 'every player of the match is flagged',
-	unverified_log_game_not_played_out: 'an unverified log of a restarted or abandoned game is not flagged',
+	unverified_log_game_not_played_out: 'an unverified log of a restarted, abandoned or cancelled game is not flagged',
 	unverified_log_no_result: 'an unverified log of a player who sent no result is not flagged',
 }
 
@@ -37,7 +37,7 @@ export type ObsoleteFacts =
 			itemType: 'anti_cheat'
 			flagReason: FlagReason | null
 			// lobby_runs.status
-			runStatus: 'active' | 'completed' | 'abandoned' | 'terminated'
+			runStatus: 'active' | 'completed' | 'abandoned' | 'terminated' | 'cancelled'
 			runPlayers: number
 			// Players of the run with a flag on their log.
 			runFlagged: number
@@ -53,7 +53,8 @@ export function obsoleteRuleOf(facts: ObsoleteFacts): { rule: ObsoleteRule; note
 	if (!raisesAntiCheatItem({ playerCount: facts.runPlayers, flaggedCount: facts.runFlagged }))
 		return hit('anticheat_every_player_flagged')
 	if (facts.flagReason !== 'unverified_log') return null
-	if (facts.runStatus === 'terminated' || facts.runStatus === 'abandoned') return hit('unverified_log_game_not_played_out')
+	if (facts.runStatus === 'terminated' || facts.runStatus === 'abandoned' || facts.runStatus === 'cancelled')
+		return hit('unverified_log_game_not_played_out')
 	if (!facts.logHasEnd) return hit('unverified_log_no_result')
 	return null
 }

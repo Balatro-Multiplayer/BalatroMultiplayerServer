@@ -255,6 +255,10 @@ export interface GameState {
 	// Who joined, left, dropped or came back while the game ran, in order
 	// (lobby/presence.ts). Absent in match state from before it was kept.
 	presence?: PresenceEvent[]
+	// userId -> when they last voted to cancel the game (actions/cancel.ts).
+	cancelVotes?: { [userId: string]: number }
+	// A ranked game's first PvP blind has resolved: it can't be cancelled any more.
+	cancelClosed?: boolean
 }
 
 // How a player's seat changed during a game.
@@ -318,6 +322,8 @@ export interface GameView {
 	// GameState.resultPending as a plain boolean: a host that takes over mid-run
 	// reads it here, since only the old host knew it had asked for the hold.
 	resultPending: boolean
+	// Whether it is too late to cancel the game by vote (actions/cancel.ts).
+	cancelClosed: boolean
 	// How many of the viewer's own numbered log events the server holds (the
 	// highest seq with no gap). A client that rejoins numbers its next event
 	// from here, so the server does not skip it as a copy.
@@ -330,7 +336,7 @@ export interface GameView {
 // majority's -- or the host's -- is recorded). abandoned: no result.
 // restarted: the host restarted the game. contested: a player contested the
 // game; placements are what was reported before, and nobody is rated until a
-// moderator decides.
+// moderator decides. cancelled: every player agreed to call it off; no result.
 export type RunStatus =
 	| 'agreed'
 	| 'partial'
@@ -338,6 +344,7 @@ export type RunStatus =
 	| 'abandoned'
 	| 'restarted'
 	| 'contested'
+	| 'cancelled'
 
 // What a rated game did to one player: rating change and new rating are null
 // while they are still in their placement games.
@@ -409,6 +416,8 @@ export interface RunRecord {
 	ratingChanges?: { [userId: string]: RatingChange }
 	// Set for a contested run: who contested whom, and when.
 	contest?: Contest
+	// Set for a cancelled run: who asked first, and when.
+	cancelled?: { by: string; at: number }
 	// What staff last told each player about this run (rating/match_edit.ts),
 	// so deciding it again the same way tells them nothing new.
 	told?: { [userId: string]: TellOutcome }
@@ -516,6 +525,8 @@ export type LobbyEventType =
 	| 'host_changed'
 	| 'lobby_closed'
 	| 'game_ended'
+	// The running game can't be cancelled by vote any more.
+	| 'cancel_closed'
 
 export interface LobbyEventMessage {
 	type: LobbyEventType

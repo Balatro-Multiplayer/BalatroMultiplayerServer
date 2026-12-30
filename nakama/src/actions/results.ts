@@ -10,6 +10,7 @@ import {
 	type RunStatus,
 	ServerOp,
 } from '../lobby/protocol'
+import { agreedCancel } from './cancel'
 import { type Lobby, type Outbound, type Step, emptyGame } from '../lobby/state'
 import { normalizeScore } from '../../../packages/types/src/big-score'
 
@@ -135,7 +136,7 @@ function remainingParticipants(lobby: Lobby): string[] {
 export function finishGame(
 	lobby: Lobby,
 	now: number,
-	override?: { status: RunStatus; announce: boolean },
+	override?: { status: RunStatus; announce: boolean; cancelled?: RunRecord['cancelled'] },
 ): Step {
 	const game = lobby.game
 	const started = game.started
@@ -153,7 +154,8 @@ export function finishGame(
 		: override
 			? override.status
 			: reconciled.status
-	const placements = status === 'abandoned' ? [] : reconciled.placements
+	const noResult = status === 'abandoned' || status === 'cancelled'
+	const placements = noResult ? [] : reconciled.placements
 	const run: RunRecord = {
 		runId: started.runId,
 		code: lobby.code,
@@ -172,13 +174,14 @@ export function finishGame(
 		gameMode: lobby.gameMode,
 		lobbyType: lobby.rankedMode || lobby.allowedIds ? 'public' : 'private',
 		...(game.contest ? { contest: game.contest } : {}),
+		...(status === 'cancelled' && override?.cancelled ? { cancelled: override.cancelled } : {}),
 		...(game.presence && game.presence.length > 0 ? { presence: game.presence } : {}),
 	}
 
 	const seated: { [id: string]: boolean } = {}
 	for (const p of lobby.players) seated[p.id] = true
 	const lateResultTo =
-		game.resultWasPending && status !== 'abandoned'
+		game.resultWasPending && !noResult
 			? started.players.filter((p) => !seated[p.id]).map((p) => p.id)
 			: []
 
@@ -205,6 +208,9 @@ export function settle(lobby: Lobby, now: number): Step {
 
 	const remaining = remainingParticipants(lobby)
 	if (remaining.length === 0) return finishGame(lobby, now)
+
+	const cancelled = agreedCancel(lobby, now)
+	if (cancelled) return finishGame(lobby, now, { status: 'cancelled', announce: true, cancelled })
 
 	// A pending result holds the run open: no clock, and reports alone do not
 	// end it. Clearing the flag settles it as usual. A contest outranks the

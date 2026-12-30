@@ -10,6 +10,7 @@ import { type LobbyKind, lobbyKindOf } from '../review/ranked'
 import { replayTailOf } from './active'
 import { withPresence } from './presence'
 import { CATCH_UP_LIMIT_REASON } from './catch_up'
+import { cancelClosed } from '../actions/cancel'
 import { finishGame } from '../actions/results'
 import { setupOf, setupView } from '../actions/setup'
 import {
@@ -331,7 +332,7 @@ export function isCatchingUp(player: LobbyPlayer): boolean {
 export function snapshotFor(lobby: Lobby, userId: string, now: number = Date.now()): Snapshot {
 	const self = findPlayer(lobby, userId)
 	return {
-		serverFeatures: { shared_pvp_rules: 2, almanac_draft: 1 },
+		serverFeatures: { shared_pvp_rules: 2, almanac_draft: 1, cancel_vote: 1 },
 		code: lobby.code,
 		modId: lobby.modId,
 		hostId: lobby.hostId,
@@ -353,6 +354,7 @@ export function snapshotFor(lobby: Lobby, userId: string, now: number = Date.now
 			started: lobby.game.started,
 			reported: Object.keys(lobby.game.reports),
 			resultPending: lobby.game.resultPending === true,
+			cancelClosed: cancelClosed(lobby),
 			logSeq: logHeldOf(lobby.game.logs[userId]),
 			setup: setupView(setupOf(lobby.game), now),
 		},

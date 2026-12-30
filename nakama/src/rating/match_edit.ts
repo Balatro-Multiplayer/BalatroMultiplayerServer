@@ -140,6 +140,7 @@ export function planMatchEdit(
 		!rated ||
 		(!hadRatings &&
 			(run.status === 'abandoned' ||
+				run.status === 'cancelled' ||
 				run.status === 'restarted' ||
 				next.placements.length < 2))
 	) {

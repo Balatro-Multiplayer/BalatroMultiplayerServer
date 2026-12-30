@@ -46,8 +46,8 @@ describe('obsoleteRuleOf', () => {
 		expect(obsoleteRuleOf(antiCheat({ runFlagged: 2 }))?.rule).toBe('anticheat_every_player_flagged')
 		expect(obsoleteRuleOf(antiCheat({ runFlagged: 1 }))).toBeNull()
 	})
-	it('closes an unverified log of a restarted or abandoned game', () => {
-		for (const runStatus of ['terminated', 'abandoned'] as const)
+	it('closes an unverified log of a restarted, abandoned or cancelled game', () => {
+		for (const runStatus of ['terminated', 'abandoned', 'cancelled'] as const)
 			expect(obsoleteRuleOf(antiCheat({ flagReason: 'unverified_log', runStatus }))?.rule).toBe(
 				'unverified_log_game_not_played_out',
 			)

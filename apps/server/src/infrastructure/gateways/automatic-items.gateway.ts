@@ -57,11 +57,11 @@ export async function listOpenAutomaticCandidates(): Promise<ObsoleteCandidate[]
 	}
 
 	const runIds = [...new Set(antiCheat.map((a) => a.runId))]
-	const statusOf = new Map<string, 'active' | 'completed' | 'abandoned' | 'terminated'>()
+	const statusOf = new Map<string, 'active' | 'completed' | 'abandoned' | 'terminated' | 'cancelled'>()
 	const flagsOf = new Map<string, { flagged: number; total: number; reasons: Map<string, string | null> }>()
 	for (const part of chunks(runIds)) {
 		for (const r of await db.select({ id: lobbyRuns.id, status: lobbyRuns.status }).from(lobbyRuns).where(inArray(lobbyRuns.id, part)))
-			statusOf.set(r.id, r.status as 'active' | 'completed' | 'abandoned' | 'terminated')
+			statusOf.set(r.id, r.status as 'active' | 'completed' | 'abandoned' | 'terminated' | 'cancelled')
 		for (const l of await db
 			.select({ runId: matchRunLogs.runId, playerId: matchRunLogs.playerId, flagReason: matchRunLogs.flagReason })
 			.from(matchRunLogs)

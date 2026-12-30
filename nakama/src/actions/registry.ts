@@ -17,6 +17,7 @@ import { logHeldOf } from '../lobby/log_check'
 import { startingPresence } from '../lobby/presence'
 import { lobbyKindOf } from '../review/ranked'
 import { runSavePart } from './run_save'
+import { CANCEL_VOTE_MS, cancelRefusal, cancelTally, hasCancelVote, isMatchmade } from './cancel'
 import { finishGame, parsePlacements } from './results'
 import { SETUP_ACTIONS, setupForRestart } from './setup'
 import { PVP_MOD_ID, VERSION_MISMATCH, versionOutliers } from '../standing/pvp_version'
@@ -189,13 +190,15 @@ const restartGame: AuthoritativeAction = {
 	},
 }
 
-// {} -- host only: ends the game without a result.
+// {} -- host only: ends the game without a result. Not a matchmade one, whose
+// host could drop a game it is losing: that takes everyone (mpapi_cancel_vote).
 const abandonGame: AuthoritativeAction = {
 	key: 'mpapi_abandon_game',
 	reduce(lobby, ctx) {
 		if (lobby.hostId !== ctx.from) return { reject: 'not_host' }
 		const current = lobby.game.started
 		if (!current) return { reject: 'not_in_game' }
+		if (isMatchmade(lobby)) return { reject: 'matchmade' }
 		const finished = finishGame(lobby, ctx.now, {
 			status: 'abandoned',
 			announce: true,
@@ -205,6 +208,25 @@ const abandonGame: AuthoritativeAction = {
 			params: { runId: current.runId },
 			out: finished.out,
 		}
+	},
+}
+
+// {} -- any participant votes to cancel the started game. results.ts settle ends
+// it once everyone still in it has a vote that hasn't lapsed (cancel.ts).
+const cancelVote: AuthoritativeAction = {
+	key: 'mpapi_cancel_vote',
+	reduce(lobby, ctx) {
+		if (!lobby.game.started) return { reject: 'not_in_game' }
+		if (!isParticipant(lobby, ctx.from)) return { reject: 'not_participant' }
+		const refusal = cancelRefusal(lobby)
+		if (refusal) return { reject: refusal }
+		if (hasCancelVote(lobby, ctx.from, ctx.now)) return { reject: 'already_voted' }
+		const game = {
+			...lobby.game,
+			cancelVotes: { ...(lobby.game.cancelVotes || {}), [ctx.from]: ctx.now },
+		}
+		const tally = cancelTally({ ...lobby, game }, ctx.now)
+		return { game, params: { playerId: ctx.from, ...tally, windowMs: CANCEL_VOTE_MS } }
 	},
 }
 
@@ -454,6 +476,7 @@ const REGISTRY: { [key: string]: AuthoritativeAction } = {
 	[startGame.key]: startGame,
 	[restartGame.key]: restartGame,
 	[abandonGame.key]: abandonGame,
+	[cancelVote.key]: cancelVote,
 	[reportResult.key]: reportResult,
 	[setResultPending.key]: setResultPending,
 	[contest.key]: contest,

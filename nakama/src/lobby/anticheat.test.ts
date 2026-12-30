@@ -49,8 +49,8 @@ describe('anti-cheat flags', () => {
 			({ ...run(60_000), rankedMode: 'nemesis', status, reports }) as unknown as RunRecord
 		const unavailable = { a: 'unavailable', b: 'unavailable', c: 'unavailable' } as const
 
-		it('is not flagged in a restarted or abandoned game', () => {
-			for (const status of ['restarted', 'abandoned'])
+		it('is not flagged in a restarted, abandoned or cancelled game', () => {
+			for (const status of ['restarted', 'abandoned', 'cancelled'])
 				expect(runFlags(ranked(status, { a: [], b: [], c: [] }), {}, unavailable)).toEqual({})
 		})
 

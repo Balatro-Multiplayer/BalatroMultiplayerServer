@@ -64,7 +64,7 @@ describe('planRatings', () => {
 		expect(plan.updates.a.rating).toBe(620)
 	})
 
-	it.each(['disputed', 'abandoned', 'restarted', 'contested'] as const)('does not rate a %s game', (status) => {
+	it.each(['disputed', 'abandoned', 'restarted', 'contested', 'cancelled'] as const)('does not rate a %s game', (status) => {
 		const plan = planRatings(run({ status }), { a: seasoned(600), b: seasoned(600) })
 		expect(plan).toEqual({ updates: {}, results: {} })
 	})

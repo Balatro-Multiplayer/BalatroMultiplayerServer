@@ -9,6 +9,7 @@ const STATUS_VARIANT: Record<
   completed: 'secondary',
   abandoned: 'outline',
   terminated: 'destructive',
+  cancelled: 'outline',
 }
 
 const STATUS_LABEL: Record<RunStatus, string> = {
@@ -16,6 +17,7 @@ const STATUS_LABEL: Record<RunStatus, string> = {
   completed: 'Completed',
   abandoned: 'Abandoned',
   terminated: 'Terminated',
+  cancelled: 'Cancelled',
 }
 
 export function RunStatusBadge({ status }: { status: RunStatus }) {

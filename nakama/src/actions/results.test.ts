@@ -574,13 +574,13 @@ describe('contest', () => {
 		expect(run.placements).toEqual([])
 	})
 
-	it('stays contested when the host restarts or abandons, and a pending-flag clear does not lift it', () => {
+	it('stays contested when the host restarts, and a pending-flag clear does not lift it', () => {
 		let lobby = startedMatchmade('a', 'b')
 		lobby = send(lobby, 'b', 'mpapi_contest', {}, 2000).lobby
 		lobby = send(lobby, 'a', 'mpapi_set_result_pending', { pending: false }, 2100).lobby
 		expect(lobby.game.contest).toBeDefined()
-		const abandoned = send(lobby, 'a', 'mpapi_abandon_game', {}, 3000)
-		expect(saved(abandoned)?.run.status).toBe('contested')
+		const restarted = send(lobby, 'a', 'mpapi_restart_game', {}, 3000)
+		expect(saved(restarted)?.run.status).toBe('contested')
 	})
 
 	it('settles a contested run although its result is still pending', () => {

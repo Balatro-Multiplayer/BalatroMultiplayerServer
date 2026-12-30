@@ -44,7 +44,7 @@ export interface NakamaRun {
 	modId: string
 	startedAt: number
 	endedAt: number
-	status: 'agreed' | 'partial' | 'disputed' | 'abandoned' | 'restarted' | 'contested'
+	status: 'agreed' | 'partial' | 'disputed' | 'abandoned' | 'restarted' | 'contested' | 'cancelled'
 	placements: {
 		playerId: string
 		place: number
@@ -200,7 +200,7 @@ export interface RunRows {
 		modId: string
 		lobbyType: 'public' | 'private'
 		matchmakingMatchId: string | null
-		status: 'completed' | 'abandoned' | 'terminated'
+		status: 'completed' | 'abandoned' | 'terminated' | 'cancelled'
 		startedAt: Date
 		finalizedAt: Date
 		connections: RunConnections | null
@@ -361,6 +361,7 @@ function runStatusOf(
 	status: NakamaRun['status'],
 ): RunRows['lobbyRun']['status'] {
 	if (status === 'abandoned') return 'abandoned'
+	if (status === 'cancelled') return 'cancelled'
 	if (status === 'restarted') return 'terminated'
 	return 'completed'
 }
