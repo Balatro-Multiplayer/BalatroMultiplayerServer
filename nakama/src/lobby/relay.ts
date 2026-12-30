@@ -11,7 +11,7 @@ import {
 	LOG_EVENT_KEY,
 	authoritativeAction,
 } from '../actions/registry'
-import { lateCancelOn } from '../actions/cancel'
+import { closeCancelOn } from '../actions/cancel'
 import { settle } from '../actions/results'
 import {
 	type ActionEnvelope,
@@ -236,9 +236,9 @@ export function action(
 	}
 	const responseTo = stringField(data, 'responseTo')
 	if (responseTo) envelope.responseTo = responseTo.slice(0, MAX_CID_LENGTH)
-	const late = lateCancelOn(budgeted, key, params, ctx.now)
+	const closed = closeCancelOn(budgeted, key, params)
 	return {
-		lobby: late.lobby,
-		out: [{ kind: 'send', op: ServerOp.ACTION, payload: envelope, to: targets }, ...late.out],
+		lobby: closed.lobby,
+		out: [{ kind: 'send', op: ServerOp.ACTION, payload: envelope, to: targets }, ...closed.out],
 	}
 }

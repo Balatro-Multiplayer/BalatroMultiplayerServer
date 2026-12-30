@@ -10,7 +10,7 @@ import {
 	type RunStatus,
 	ServerOp,
 } from '../lobby/protocol'
-import { agreedCancel, spendLateCancels } from './cancel'
+import { agreedCancel } from './cancel'
 import { type Lobby, type Outbound, type Step, emptyGame } from '../lobby/state'
 import { normalizeScore } from '../../../packages/types/src/big-score'
 
@@ -210,11 +210,7 @@ export function settle(lobby: Lobby, now: number): Step {
 	if (remaining.length === 0) return finishGame(lobby, now)
 
 	const cancelled = agreedCancel(lobby, now)
-	if (cancelled) {
-		const spent = spendLateCancels(lobby, now)
-		const finished = finishGame(spent.lobby, now, { status: 'cancelled', announce: true, cancelled })
-		return { lobby: finished.lobby, out: spent.out.concat(finished.out) }
-	}
+	if (cancelled) return finishGame(lobby, now, { status: 'cancelled', announce: true, cancelled })
 
 	// A pending result holds the run open: no clock, and reports alone do not
 	// end it. Clearing the flag settles it as usual. A contest outranks the

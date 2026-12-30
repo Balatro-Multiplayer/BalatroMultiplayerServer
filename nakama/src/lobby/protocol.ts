@@ -257,8 +257,8 @@ export interface GameState {
 	presence?: PresenceEvent[]
 	// userId -> when they last voted to cancel the game (actions/cancel.ts).
 	cancelVotes?: { [userId: string]: number }
-	// A ranked game's first PvP blind has resolved: cancelling uses a late cancel.
-	cancelLate?: boolean
+	// A ranked game's first PvP blind has resolved: it can't be cancelled any more.
+	cancelClosed?: boolean
 }
 
 // How a player's seat changed during a game.
@@ -322,9 +322,8 @@ export interface GameView {
 	// GameState.resultPending as a plain boolean: a host that takes over mid-run
 	// reads it here, since only the old host knew it had asked for the hold.
 	resultPending: boolean
-	// How many late cancels the viewer has left this week, or null while
-	// cancelling the game would use none (actions/cancel.ts).
-	lateCancelsLeft: number | null
+	// Whether it is too late to cancel the game by vote (actions/cancel.ts).
+	cancelClosed: boolean
 	// How many of the viewer's own numbered log events the server holds (the
 	// highest seq with no gap). A client that rejoins numbers its next event
 	// from here, so the server does not skip it as a copy.
@@ -417,9 +416,8 @@ export interface RunRecord {
 	ratingChanges?: { [userId: string]: RatingChange }
 	// Set for a contested run: who contested whom, and when.
 	contest?: Contest
-	// Set for a cancelled run: who asked first, when, and whether it used up a
-	// late cancel of each player.
-	cancelled?: { by: string; at: number; late: boolean }
+	// Set for a cancelled run: who asked first, and when.
+	cancelled?: { by: string; at: number }
 	// What staff last told each player about this run (rating/match_edit.ts),
 	// so deciding it again the same way tells them nothing new.
 	told?: { [userId: string]: TellOutcome }
@@ -527,8 +525,8 @@ export type LobbyEventType =
 	| 'host_changed'
 	| 'lobby_closed'
 	| 'game_ended'
-	// Cancelling the running game uses a late cancel from now on. data: {left}.
-	| 'cancel_late'
+	// The running game can't be cancelled by vote any more.
+	| 'cancel_closed'
 
 export interface LobbyEventMessage {
 	type: LobbyEventType
