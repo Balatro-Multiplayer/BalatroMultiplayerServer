@@ -2,6 +2,7 @@
 // pure rules in state.ts and carries out the Outbound effects they return.
 // One match per lobby; the match ends (returns null) once the lobby closes.
 import { makeSeed } from '../actions/registry'
+import { withLateCancels } from '../actions/cancel'
 import { finishGame, settle } from '../actions/results'
 import { setupTick } from '../actions/setup'
 import { activeRunOf } from './active'
@@ -71,6 +72,7 @@ import { selectableOrDefault } from '../shared/avatars/unlocked'
 import { runFlags } from './anticheat'
 import { eventsByPlayer, type LogEvent } from '../shared/replay/events'
 import { recordForfeit } from './forfeits'
+import { readLateCancels, recordLateCancel } from './late_cancels'
 import { logChecksOf, saveRun } from './storage'
 import { standingFor } from '../standing/current'
 import { pvpVersionOf } from '../standing/pvp_version'
@@ -315,6 +317,13 @@ function runEffect(
 				logger.warn('Lobby %s: could not record %s timing out: %v', lobby.code, effect.userId, e)
 			}
 			return
+		case 'lateCancel':
+			try {
+				recordLateCancel(nk, effect.userIds, effect.runId, effect.at)
+			} catch (e) {
+				logger.warn('Lobby %s: could not count the late cancel of run %s: %v', lobby.code, effect.runId, e)
+			}
+			return
 		case 'groupBind':
 			try {
 				writeBinding(nk, { partyId: effect.partyId, homeCode: lobby.code, modId: lobby.modId, memberIds: effect.memberIds })
@@ -487,6 +496,18 @@ export function joinInfoOf(
 	}
 }
 
+// A ranked lobby knows each player's late cancels before their first snapshot.
+// A failed read keeps what the lobby already has.
+function lateCancelsRead(logger: nkruntime.Logger, nk: nkruntime.Nakama, lobby: Lobby, userId: string): Lobby {
+	if (!lobby.rankedMode) return lobby
+	try {
+		return withLateCancels(lobby, userId, readLateCancels(nk, userId, Date.now()))
+	} catch (e) {
+		logger.warn('Lobby %s: could not read the late cancels of %s: %v', lobby.code, userId, e)
+		return lobby
+	}
+}
+
 function accountExists(nk: nkruntime.Nakama, userId: string): boolean {
 	try {
 		nk.accountGetId(userId)
@@ -616,6 +637,7 @@ export function lobbyMatchJoin(
 		delete pendingInfo[presence.userId]
 		const attached = {
 			...current,
+			lobby: lateCancelsRead(logger, nk, current.lobby, presence.userId),
 			pendingInfo,
 			presences: { ...current.presences, [presence.userId]: presence },
 		}

@@ -218,7 +218,7 @@ const cancelVote: AuthoritativeAction = {
 	reduce(lobby, ctx) {
 		if (!lobby.game.started) return { reject: 'not_in_game' }
 		if (!isParticipant(lobby, ctx.from)) return { reject: 'not_participant' }
-		const refusal = cancelRefusal(lobby)
+		const refusal = cancelRefusal(lobby, ctx.from, ctx.now)
 		if (refusal) return { reject: refusal }
 		if (hasCancelVote(lobby, ctx.from, ctx.now)) return { reject: 'already_voted' }
 		const game = {

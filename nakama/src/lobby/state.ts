@@ -10,7 +10,7 @@ import { type LobbyKind, lobbyKindOf } from '../review/ranked'
 import { replayTailOf } from './active'
 import { withPresence } from './presence'
 import { CATCH_UP_LIMIT_REASON } from './catch_up'
-import { cancelClosed } from '../actions/cancel'
+import { lateCancelsLeft } from '../actions/cancel'
 import { finishGame } from '../actions/results'
 import { setupOf, setupView } from '../actions/setup'
 import {
@@ -126,6 +126,9 @@ export interface Lobby {
 	// The seat is gone, but the player must not be seated again as a fresh
 	// joiner (joinRejection), so the record stays after the game ends.
 	forfeitedSeats?: { [userId: string]: string }
+	// A ranked lobby: userId -> when each of their late cancels was
+	// (actions/cancel.ts), as stored when they took their seat.
+	lateCancels?: { [userId: string]: number[] }
 }
 
 export type Outbound =
@@ -138,6 +141,8 @@ export type Outbound =
 	// A player contested the started game: the API records the Contest at once,
 	// before the run ends, so its page can open (mirror/outbox.ts).
 	| { kind: 'contest'; runId: string; code: string; by: string; against: string; at: number; lobbyKind: LobbyKind }
+	// A late cancel, which counts against these players (lobby/late_cancels.ts).
+	| { kind: 'lateCancel'; userIds: string[]; runId: string; at: number }
 	| {
 			kind: 'saveRun'
 			run: RunRecord
@@ -354,7 +359,7 @@ export function snapshotFor(lobby: Lobby, userId: string, now: number = Date.now
 			started: lobby.game.started,
 			reported: Object.keys(lobby.game.reports),
 			resultPending: lobby.game.resultPending === true,
-			cancelClosed: cancelClosed(lobby),
+			lateCancelsLeft: lateCancelsLeft(lobby, userId, now),
 			logSeq: logHeldOf(lobby.game.logs[userId]),
 			setup: setupView(setupOf(lobby.game), now),
 		},

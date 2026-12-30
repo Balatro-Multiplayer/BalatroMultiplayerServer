@@ -4,7 +4,7 @@ import { type RunRecord, ServerOp } from '../lobby/protocol'
 import { action } from '../lobby/relay'
 import { type Lobby, type Step, join, leave, newLobby, snapshotFor } from '../lobby/state'
 import { PVP_MOD_ID } from '../standing/pvp_version'
-import { CANCEL_VOTE_MS } from './cancel'
+import { CANCEL_VOTE_MS, LATE_CANCEL_WINDOW_MS } from './cancel'
 import { settle } from './results'
 
 const info = (name: string) => ({ displayName: name, preferredJoker: null, mods: null, pvpVersion: '1.0.0' })
@@ -62,7 +62,7 @@ describe('cancel vote', () => {
 				playerId: 'b', count: 1, total: 2, windowMs: CANCEL_VOTE_MS,
 			})
 			const last = vote(first.lobby, 'a', 3000)
-			expect(run(last)).toMatchObject({ runId, status: 'cancelled', placements: [], cancelled: { by: 'b', at: 2000 } })
+			expect(run(last)).toMatchObject({ runId, status: 'cancelled', placements: [], cancelled: { by: 'b', at: 2000, late: false } })
 			expect(events(last)).toEqual(['game_ended'])
 			expect(last.lobby.game.started).toBeNull()
 			expect(last.lobby.lastRunId).toBe(runId)
@@ -108,42 +108,75 @@ describe('cancel vote', () => {
 	})
 })
 
-describe('the ranked cutoff', () => {
+describe('late cancels', () => {
 	const resolved = { round_id: 'r', outcome: { key: 'pvp_end_pvp', params: {} } }
+	const late = (used: { [userId: string]: number[] } = {}) =>
+		({ ...relay(started(RANKED), 'a', 'pvp_end_pvp').lobby, lateCancels: used })
+	const left = (lobby: Lobby, userId: string, now = 2000) => snapshotFor(lobby, userId, now).game.lateCancelsLeft
 
 	it.each([['pvp_round_state', resolved], ['pvp_end_pvp', {}], ['pvp_win', { winner_id: 'a' }]])(
-		'closes when the referee sends %s, once, and tells everyone',
+		'start when the referee sends %s, and each player hears what they have left, once',
 		(key, params) => {
-			const voted = vote(started(RANKED), 'b', 1400).lobby
-			expect(snapshotFor(voted, 'a').game.cancelClosed).toBe(false)
-			const closed = relay(voted, 'a', key, params)
-			expect(events(closed)).toEqual(['cancel_closed'])
-			expect(snapshotFor(closed.lobby, 'a').game.cancelClosed).toBe(true)
-			expect(rejection(vote(closed.lobby, 'a'))).toBe('cancel_closed')
-			expect(events(relay(closed.lobby, 'a', key, params))).toEqual([])
+			const lobby = { ...started(RANKED), lateCancels: { b: [1000] } }
+			expect(left(lobby, 'b')).toBeNull()
+			const step = relay(lobby, 'a', key, params)
+			expect(sent(step, ServerOp.EVENT).map((e) => [e.type, e.data])).toEqual([
+				['cancel_late', { left: 2 }],
+				['cancel_late', { left: 1 }],
+			])
+			expect(left(step.lobby, 'b')).toBe(1)
+			expect(events(relay(step.lobby, 'a', key, params))).toEqual([])
 		},
 	)
 
-	it('stays open while a round is still running, and ignores a guest', () => {
+	it('do not start while a round is still running, or on a guest\'s word', () => {
 		const lobby = started(RANKED)
-		expect(relay(lobby, 'a', 'pvp_round_state', { round_id: 'r' }).lobby.game.cancelClosed).toBeUndefined()
-		expect(relay(lobby, 'b', 'pvp_end_pvp').lobby.game.cancelClosed).toBeUndefined()
+		expect(relay(lobby, 'a', 'pvp_round_state', { round_id: 'r' }).lobby.game.cancelLate).toBeUndefined()
+		expect(relay(lobby, 'b', 'pvp_end_pvp').lobby.game.cancelLate).toBeUndefined()
 	})
 
-	it('does not apply to a casual game', () => {
-		const lobby = relay(started(CASUAL), 'a', 'pvp_end_pvp').lobby
-		expect(run(vote(vote(lobby, 'a').lobby, 'b'))?.status).toBe('cancelled')
+	it('use up one of each player', () => {
+		const step = vote(vote(late(), 'a').lobby, 'b', 3000)
+		const runId = run(step)?.runId
+		expect(run(step)?.cancelled).toEqual({ by: 'a', at: 2000, late: true })
+		expect(step.out).toContainEqual({ kind: 'lateCancel', userIds: ['a', 'b'], runId, at: 3000 })
+		expect(step.lobby.lateCancels).toEqual({ a: [3000], b: [3000] })
 	})
 
-	it('survives a checkpoint and opens again on a restart', () => {
-		const closed = relay(started(RANKED), 'a', 'pvp_end_pvp').lobby
-		expect(resumeFrom(checkpointOf(closed, 5000) as Checkpoint, 9000).game.cancelClosed).toBe(true)
-		const again = act(closed, 'a', 'mpapi_restart_game').lobby
-		expect(snapshotFor(again, 'a').game.cancelClosed).toBe(false)
+	it('leave an early or casual cancel free', () => {
+		for (const lobby of [started(RANKED), relay(started(CASUAL), 'a', 'pvp_end_pvp').lobby]) {
+			const step = vote(vote(lobby, 'a').lobby, 'b')
+			expect(run(step)?.cancelled?.late).toBe(false)
+			expect(step.out.some((o) => o.kind === 'lateCancel')).toBe(false)
+		}
 	})
 
-	it("refuses another mod's ranked game, whose cutoff the server can't see", () => {
-		expect(rejection(vote(started({ ...RANKED, modId: 'MultiplayerSPDRN' }), 'a'))).toBe('cancel_closed')
+	it('are refused to a player with none left, and to whoever plays them', () => {
+		const lobby = late({ b: [1000, 1100] })
+		expect(rejection(vote(lobby, 'b'))).toBe('no_late_cancels')
+		expect(rejection(vote(lobby, 'a'))).toBe('other_no_late_cancels')
+	})
+
+	it('do not go through on a vote cast before the cutoff, once a player has none left', () => {
+		const voted = vote({ ...started(RANKED), lateCancels: { a: [1000, 1100] } }, 'a', 1400).lobby
+		const lobby = relay(voted, 'a', 'pvp_end_pvp').lobby
+		expect(rejection(vote(lobby, 'b'))).toBe('other_no_late_cancels')
+	})
+
+	it('come back a week later', () => {
+		const lobby = late({ b: [1000, 1100] })
+		expect(left(lobby, 'b', 1000 + LATE_CANCEL_WINDOW_MS)).toBe(1)
+		expect(rejection(vote(lobby, 'b', 1000 + LATE_CANCEL_WINDOW_MS))).toBeUndefined()
+	})
+
+	it('survive a checkpoint, and a restarted game is early again', () => {
+		const lobby = late({ b: [4000] })
+		expect(left(resumeFrom(checkpointOf(lobby, 5000) as Checkpoint, 9000), 'b', 9000)).toBe(1)
+		expect(left(act(lobby, 'a', 'mpapi_restart_game').lobby, 'b')).toBeNull()
+	})
+
+	it("are all another mod's ranked game has, whose blinds the server can't see", () => {
+		expect(left(started({ ...RANKED, modId: 'MultiplayerSPDRN' }), 'a')).toBe(2)
 	})
 })
 
