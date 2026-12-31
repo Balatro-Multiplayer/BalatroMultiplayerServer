@@ -19,6 +19,8 @@ const NAV = [
   { href: '/download', label: 'Download' },
   { href: '/leaderboards', label: 'Leaderboards' },
   { href: '/stats', label: 'Stats' },
+  { href: '/rules', label: 'Rules' },
+  { href: '/changelog', label: 'Changelog' },
   { href: '/support-us', label: 'Support Us' },
 ]
 
@@ -50,10 +52,12 @@ export function SiteHeader() {
             className='size-7'
             style={{ imageRendering: 'pixelated' }}
           />
-          <span className='hidden sm:inline'>Balatro Multiplayer</span>
+          <span className='hidden sm:inline lg:hidden xl:inline'>
+            Balatro Multiplayer
+          </span>
         </Link>
 
-        <nav className='hidden items-center gap-1 md:flex'>
+        <nav className='hidden items-center gap-1 lg:flex'>
           {NAV.map((item) => {
             const active =
               pathname === item.href || pathname.startsWith(`${item.href}/`)
@@ -90,11 +94,11 @@ export function SiteHeader() {
         </nav>
 
         <div className='ml-auto flex items-center gap-1'>
-          <div className='hidden items-center gap-1 md:flex'>
+          <div className='hidden items-center gap-1 lg:flex'>
             <MotionToggle />
             <NavAuth />
           </div>
-          <MobileMenu className='md:hidden' />
+          <MobileMenu className='lg:hidden' />
         </div>
       </div>
     </header>
