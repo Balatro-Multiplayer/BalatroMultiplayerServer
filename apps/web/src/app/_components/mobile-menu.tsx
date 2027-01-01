@@ -2,6 +2,7 @@
 
 import {
   BarChart3,
+  BookOpen,
   CircleDollarSign,
   DownloadIcon,
   History,
@@ -9,6 +10,7 @@ import {
   LogOut,
   Menu as MenuIcon,
   Palette,
+  ScrollText,
   Trophy,
   User,
 } from 'lucide-react'
@@ -107,6 +109,20 @@ function MobileNavLinks({ onClose }: { onClose: () => void }) {
         onClick={onClose}
       >
         Stats
+      </MobileMenuLink>
+      <MobileMenuLink
+        href='/rules'
+        icon={<BookOpen className='size-4' />}
+        onClick={onClose}
+      >
+        Rules
+      </MobileMenuLink>
+      <MobileMenuLink
+        href='/changelog'
+        icon={<ScrollText className='size-4' />}
+        onClick={onClose}
+      >
+        Changelog
       </MobileMenuLink>
       <MobileMenuLink
         href='/support-us'
