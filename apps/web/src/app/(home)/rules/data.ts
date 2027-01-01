@@ -19,6 +19,8 @@ export interface Ruleset {
 }
 
 export interface Entry {
+  /** In-game key for a specific object, using the Multiplayer version for reworks. */
+  key?: string
   name: string
   /** What sort of card it is, with its rarity and price. */
   kind?: string
@@ -229,53 +231,85 @@ export const SECTIONS: readonly Section[] = [
     intro:
       'These never appear in a match. Only Manhunt in Expanded and Small World brings back Hieroglyph and Petroglyph.',
     entries: [
-      { name: 'Chicot', kind: 'Joker', image: '/cards/j_chicot.png' },
-      { name: 'Luchador', kind: 'Joker', image: '/cards/j_luchador.png' },
-      { name: 'Matador', kind: 'Joker', image: '/cards/j_matador.png' },
-      { name: 'Mr. Bones', kind: 'Joker', image: '/cards/j_mr_bones.png' },
       {
+        key: 'j_chicot',
+        name: 'Chicot',
+        kind: 'Joker',
+        image: '/cards/j_chicot.png',
+      },
+      {
+        key: 'j_luchador',
+        name: 'Luchador',
+        kind: 'Joker',
+        image: '/cards/j_luchador.png',
+      },
+      {
+        key: 'j_matador',
+        name: 'Matador',
+        kind: 'Joker',
+        image: '/cards/j_matador.png',
+      },
+      {
+        key: 'j_mr_bones',
+        name: 'Mr. Bones',
+        kind: 'Joker',
+        image: '/cards/j_mr_bones.png',
+      },
+      {
+        key: 'v_hieroglyph',
         name: 'Hieroglyph',
         kind: 'Voucher',
         image: '/cards/v_hieroglyph.png',
       },
       {
+        key: 'v_petroglyph',
         name: 'Petroglyph',
         kind: 'Voucher',
         image: '/cards/v_petroglyph.png',
       },
       {
+        key: 'v_directors_cut',
         name: "Director's Cut",
         kind: 'Voucher',
         image: '/cards/v_directors_cut.png',
       },
-      { name: 'Retcon', kind: 'Voucher', image: '/cards/v_retcon.png' },
       {
+        key: 'v_retcon',
+        name: 'Retcon',
+        kind: 'Voucher',
+        image: '/cards/v_retcon.png',
+      },
+      {
+        key: 'c_justice',
         name: 'Justice',
         kind: 'Tarot',
         image: '/cards/t_justice.png',
         rulesets: REBALANCED,
       },
       {
+        key: 'j_mp_speedrun',
         name: 'SPEEDRUN',
         kind: 'Multiplayer Joker',
         image: '/cards/j_mp_speedrun.png',
         rulesets: MULTIPLAYER_CONTENT,
       },
       {
+        key: 'j_mp_conjoined_joker',
         name: 'Conjoined Joker',
         kind: 'Multiplayer Joker',
         image: '/cards/j_mp_conjoined_joker.png',
         rulesets: MULTIPLAYER_CONTENT,
       },
       {
+        key: 'j_mp_defensive_joker',
         name: 'Defensive Joker',
         kind: 'Multiplayer Joker',
         image: '/cards/j_mp_defensive_joker.png',
         rulesets: MULTIPLAYER_CONTENT,
       },
-      { name: 'Boss Tag', kind: 'Tag' },
-      { name: 'The Wall', kind: 'Boss Blind' },
-      { name: 'Violet Vessel', kind: 'Boss Blind' },
+      { key: 'tag_boss', name: 'Boss Tag', kind: 'Tag' },
+      { key: 'bl_wall', name: 'The Wall', kind: 'Boss Blind' },
+      { key: 'bl_final_vessel', name: 'Violet Vessel', kind: 'Boss Blind' },
     ],
   },
   {
@@ -285,6 +319,7 @@ export const SECTIONS: readonly Section[] = [
     rulesets: ['balanced', 'expanded', 'majorleague', 'smallworld'],
     entries: [
       {
+        key: 'j_mp_hanging_chad',
         name: 'Hanging Chad',
         kind: 'Common Joker, $4',
         image: '/cards/j_mp_hanging_chad.png',
@@ -293,6 +328,7 @@ export const SECTIONS: readonly Section[] = [
         rulesets: REBALANCED,
       },
       {
+        key: 'j_mp_bloodstone',
         name: 'Bloodstone',
         kind: 'Uncommon Joker, $7',
         image: '/cards/j_mp_bloodstone.png',
@@ -300,6 +336,7 @@ export const SECTIONS: readonly Section[] = [
         text: 'Same chance and Mult. In a PvP Blind, the rolls come from one list that both players share and that starts over with every hand.',
       },
       {
+        key: 'm_glass',
         name: 'Glass Card',
         kind: 'Enhancement',
         image: '/cards/e_glass.png',
@@ -308,6 +345,7 @@ export const SECTIONS: readonly Section[] = [
         rulesets: REBALANCED,
       },
       {
+        key: 'j_mp_ticket',
         name: 'Golden Ticket',
         kind: 'Uncommon Joker, $6',
         image: '/cards/j_mp_ticket.png',
@@ -316,6 +354,7 @@ export const SECTIONS: readonly Section[] = [
         rulesets: MULTIPLAYER_CONTENT,
       },
       {
+        key: 'j_mp_seltzer',
         name: 'Seltzer',
         kind: 'Uncommon Joker, $6',
         image: '/cards/j_mp_seltzer.png',
@@ -324,6 +363,7 @@ export const SECTIONS: readonly Section[] = [
         rulesets: MULTIPLAYER_CONTENT,
       },
       {
+        key: 'j_mp_turtle_bean',
         name: 'Turtle Bean',
         kind: 'Uncommon Joker, $6',
         image: '/cards/j_mp_turtle_bean.png',
@@ -332,6 +372,7 @@ export const SECTIONS: readonly Section[] = [
         rulesets: MULTIPLAYER_CONTENT,
       },
       {
+        key: 'c_mp_ouija_standard',
         name: 'Ouija',
         kind: 'Spectral, $4',
         image: '/cards/c_ouija.png',
@@ -348,42 +389,49 @@ export const SECTIONS: readonly Section[] = [
     rulesets: MULTIPLAYER_CONTENT,
     entries: [
       {
+        key: 'j_mp_lets_go_gambling',
         name: "Let's Go Gambling",
         kind: 'Uncommon Joker, $6',
         image: '/cards/j_mp_lets_go_gambling.png',
         text: '1 in 4 chance for X4 Mult and $10. In a PvP Blind, also a 1 in 4 chance to give your Nemesis $10.',
       },
       {
+        key: 'j_mp_pacifist',
         name: 'Pacifist',
         kind: 'Common Joker, $4',
         image: '/cards/j_mp_pacifist.png',
         text: 'X10 Mult while not in a PvP Blind.',
       },
       {
+        key: 'j_mp_penny_pincher',
         name: 'Penny Pincher',
         kind: 'Common Joker, $4',
         image: '/cards/j_mp_penny_pincher.png',
         text: 'At the end of the round, earn $1 for every $3 your Nemesis spent in the corresponding shop last Ante. Only appears after the first PvP Blind.',
       },
       {
+        key: 'j_mp_pizza',
         name: 'Pizza',
         kind: 'Common Joker, $4',
         image: '/cards/j_mp_pizza.png',
         text: 'Eaten at the end of the next PvP Blind: +2 discards for you and +1 discard for your Nemesis for the whole next Ante.',
       },
       {
+        key: 'j_mp_skip_off',
         name: 'Skip-Off',
         kind: 'Uncommon Joker, $5',
         image: '/cards/j_mp_skip_off.png',
         text: '+1 hand and +1 discard for every blind you have skipped more than your Nemesis.',
       },
       {
+        key: 'j_mp_taxes',
         name: 'Taxes',
         kind: 'Common Joker, $5',
         image: '/cards/j_mp_taxes.png',
         text: 'Gains +4 Mult for every card your Nemesis sold since the last PvP Blind. Updates when you select the PvP Blind.',
       },
       {
+        key: 'c_mp_asteroid',
         name: 'Asteroid',
         kind: 'Planet, $3',
         image: '/cards/c_asteroid.png',
@@ -418,53 +466,64 @@ export const SECTIONS: readonly Section[] = [
     rulesets: NOT_MAJOR_LEAGUE,
     entries: [
       {
+        key: 'b_mp_orange',
         name: 'Orange Deck',
         image: '/decks/orange.png',
         text: 'Start with 2 copies of The Hanged Man and a Giga Standard Pack: choose 4 of 10 cards, skipping is not possible.',
       },
       {
+        key: 'b_mp_violet',
         name: 'Violet Deck',
         image: '/decks/violet.png',
         text: '+1 Voucher in the shop. Vouchers are 50% off in Ante 1 and 30% off in Ante 2.',
       },
       {
+        key: 'b_mp_cocktail',
         name: 'Cocktail Deck',
         image: '/decks/cocktail.png',
         text: 'Copies all effects of 3 other decks. In the draft, hover over it to see which ones.',
       },
       {
+        key: 'b_mp_indigo',
         name: 'Indigo Deck',
         image: '/decks/indigo.png',
         text: 'Choose 1 more card from every Booster Pack, but you can only skip a pack if you can use none of its cards. Red Card is banned.',
       },
       {
+        key: 'b_mp_oracle',
         name: 'Oracle Deck',
         image: '/decks/oracle.png',
         text: 'Start with Medium and Clearance Sale. Your money is capped at $75, with Seed Money at $100 and with Money Tree at $150.',
       },
       {
+        key: 'b_mp_gradient',
         name: 'Gradient Deck',
         image: '/decks/gradient.png',
         text: 'For all Joker effects, cards also count as one rank higher and one rank lower.',
       },
       {
+        key: 'b_mp_heidelberg',
         name: 'Heidelberg Deck',
         image: '/decks/heidelberg.png',
         text: 'At the end of the shop, creates a Negative copy of 1 random consumable you hold.',
       },
       {
+        key: 'b_mp_echodeck',
         name: 'Echo Deck',
         text: 'Retriggers all playing cards. Blinds start at X1.2 size and grow by X0.2 each Ante.',
       },
       {
+        key: 'stake_mp_planet',
         name: 'Planet Stake',
         text: "Black Stake's effects, plus Perishable Jokers and faster score scaling.",
       },
       {
+        key: 'stake_mp_spectral',
         name: 'Spectral Stake',
         text: "Planet Stake's effects, plus Rental Jokers and even faster score scaling.",
       },
       {
+        key: 'stake_mp_spectralplus',
         name: 'Spectral+ Stake',
         text: "Spectral Stake's effects, plus the fastest score scaling.",
       },
@@ -478,66 +537,82 @@ export const SECTIONS: readonly Section[] = [
     rulesets: NOT_MAJOR_LEAGUE,
     entries: [
       {
+        key: 'c_mp_trap_alarm',
         name: 'Alarm',
         text: 'When your Nemesis rerolls the shop, gain 2 free rerolls.',
       },
       {
+        key: 'c_mp_trap_arcane_lock',
         name: 'Arcane Lock',
         text: 'When your Nemesis takes a Trap card, they get trapped by it instead.',
       },
       {
+        key: 'c_mp_trap_explosive_runes',
         name: 'Explosive Runes',
         text: 'When your Nemesis scores a Glass Card, every Glass Card scored in that hand breaks after it scores.',
       },
       {
+        key: 'c_mp_trap_faithful_hound',
         name: 'Faithful Hound',
         text: 'When your Nemesis uses a Planet Card, gain 3 levels for the same poker hand.',
       },
       {
+        key: 'c_mp_trap_fire_trap',
         name: 'Fire Trap',
         text: 'When your Nemesis plays a hand that contains a Pair, all scored cards lose 1 rank before they score. A 2 stays a 2.',
       },
       {
+        key: 'c_mp_trap_forbiddance',
         name: 'Forbiddance',
         text: 'When your Nemesis discards, the cards they draw to refill their hand are face down.',
       },
       {
+        key: 'c_mp_trap_glyph_of_warding',
         name: 'Glyph of Warding',
         text: 'When your Nemesis uses a Spectral Card, gain a Tag that opens a Jumbo Spectral Pack.',
       },
       {
+        key: 'c_mp_trap_guards_and_wards',
         name: 'Guards and Wards',
         text: 'When your Nemesis adds a playing card to their deck, 2 Stone Cards are added too.',
       },
       {
+        key: 'c_mp_trap_magic_mouth',
         name: 'Magic Mouth',
         text: 'When your Nemesis triggers a Blue or Purple Seal, steal the consumable. Without a free consumable slot, it is lost.',
       },
       {
+        key: 'c_mp_trap_mental_prison',
         name: 'Mental Prison',
         text: 'When your Nemesis leaves a Wheel of Fortune behind in the shop or a Booster Pack, create up to 2 Wheels of Fortune, one for each free consumable slot.',
       },
       {
+        key: 'c_mp_trap_phase_door',
         name: 'Phase Door',
         text: 'When your Nemesis is paid for held Gold Cards, gain $4 for every Gold Card in their hand.',
       },
       {
+        key: 'c_mp_trap_programmed_illusion',
         name: 'Programmed Illusion',
         text: 'When your Nemesis opens a Booster Pack, a fake card is added to it. Choosing it uses up a pick and gives them nothing.',
       },
       {
+        key: 'c_mp_trap_sepia_snake_sigil',
         name: 'Sepia Snake Sigil',
         text: 'When your Nemesis buys a Rare Joker, gain the same Joker if you have a free Joker slot. Its edition is not copied.',
       },
       {
+        key: 'c_mp_trap_snare',
         name: 'Snare',
         text: 'When your Nemesis skips a blind, gain a copy of the Tag.',
       },
       {
+        key: 'c_mp_trap_symbol',
         name: 'Symbol',
         text: 'When your Nemesis plays a hand that contains a Flush, all scored cards change to random suits.',
       },
       {
+        key: 'c_mp_trap_web',
         name: 'Web',
         text: 'When your Nemesis uses a consumable that is not a Trap, gain a Negative copy of it.',
       },
